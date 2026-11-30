@@ -10,15 +10,113 @@ calls = []
 STATE = {"ver_state": "REJECTED", "no_contact": False,
          "ready": False, "boom": False, "shots_429": False,
          "avail": 403, "paid": False, "emptysched": False, "sched404": False,
-         "noincl": False}
+         "noincl": False,
+         # screenshots
+         "placed": [], "lib_images": [], "img_fail": False, "polls": {},
+         "seq": 0}
+puts = []          # (url, bytes) of every upload operation performed
 
 
 def fake_token():
     return "tok"
 
 
+def png(w, h, color=2, pad=4000):
+    """A PNG header of the given size and colour type, padded like a file."""
+    import struct, zlib
+    ihdr = struct.pack(">II5B", w, h, 8, color, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR" + ihdr
+            + struct.pack(">I", zlib.crc32(b"IHDR" + ihdr)) + bytes([w % 251]) * pad)
+
+
+def fake_fetch(url):
+    if "missing" in url:
+        raise OSError("no route")
+    if "notimage" in url:
+        return b"<html>nope</html>"
+    if "alpha" in url:
+        return png(1320, 2868, color=6)
+    if "odd" in url:
+        return png(1000, 1000)
+    n = int(url.rsplit("-", 1)[1].split(".")[0])
+    return png(1320, 2868, pad=4000 + n) if "large" in url else png(1206, 2622, pad=3000 + n)
+
+
+def fake_put(op, chunk):
+    puts.append((op["url"], chunk))
+    return 200
+
+
+REF = {"imageSpecs": [
+    {"specId": "S-L", "shortName": "i1320x2868a0", "alphaAllowed": False,
+     "dimensions": {"minWidth": 1320, "maxWidth": 1320, "minHeight": 2868, "maxHeight": 2868},
+     "compatiblePlacementTypes": ["APP_SCREENSHOT", "IMESSAGE_APP_SCREENSHOT"]},
+    {"specId": "S-M", "shortName": "i1206x2622a0", "alphaAllowed": False,
+     "dimensions": {"minWidth": 1206, "maxWidth": 1206, "minHeight": 2622, "maxHeight": 2622},
+     "compatiblePlacementTypes": ["APP_SCREENSHOT"]},
+    {"specId": "S-H", "shortName": "i1000x1000a0",
+     "dimensions": {"minWidth": 1000, "maxWidth": 1000, "minHeight": 1000, "maxHeight": 1000},
+     "compatiblePlacementTypes": ["PRODUCT_PAGE_HEADER_ASSET"]}],
+    "placementTypes": [
+        {"placementType": "APP_PREVIEW", "specMappings": [
+            {"placementGroup": "IPHONE_DYNAMIC_ISLAND_LARGE_PROFILE", "specs": ["V-L"]}]},
+        {"placementType": "APP_SCREENSHOT", "specMappings": [
+            {"placementGroup": "IPHONE_DYNAMIC_ISLAND_LARGE_PROFILE", "specs": ["S-L", "S-X"]},
+            {"placementGroup": "IPHONE_DYNAMIC_ISLAND_MEDIUM_PROFILE", "specs": ["S-M"]}]}]}
+
+
+def fake_shots_api(method, path, body):
+    """The asset library and the set-based screenshot resources."""
+    if path == "/apps/APP1/assetLibrary":
+        return 200, {"data": {"type": "appAssetLibraries", "id": "LIB1"}}
+    if path == "/appAssetLibraryRefData":
+        return 200, {"data": {"type": "appAssetLibraryRefData", "id": "r", "attributes": REF}}
+    if path.startswith("/appStoreVersionLocalizations/L1/placements"):
+        return 200, {"data": STATE["placed"]}
+    if path.startswith("/appAssetLibraries/LIB1/images"):
+        return 200, {"data": STATE["lib_images"]}
+    if method == "POST" and path in ("/appAssetLibraryImages", "/appScreenshots"):
+        STATE["seq"] += 1
+        size = body["data"]["attributes"]["fileSize"]
+        half = size // 2
+        return 201, {"data": {"id": f"IMG{STATE['seq']}", "attributes": {
+            "state": "AWAITING_UPLOAD", "uploadOperations": [
+                {"method": "PUT", "url": f"https://upload.example/SECRET-{STATE['seq']}-a",
+                 "offset": 0, "length": half,
+                 "requestHeaders": [{"name": "Content-Type", "value": "image/png"}]},
+                {"method": "PUT", "url": f"https://upload.example/SECRET-{STATE['seq']}-b",
+                 "offset": half, "length": size - half, "requestHeaders": []}]}}}
+    if method == "PATCH" and (path.startswith("/appAssetLibraryImages/")
+                              or path.startswith("/appScreenshots/")):
+        return 200, {"data": {"id": path.rsplit("/", 1)[1]}}
+    if method == "GET" and path.startswith("/appAssetLibraryImages/"):
+        rid = path.rsplit("/", 1)[1]
+        STATE["polls"][rid] = STATE["polls"].get(rid, 0) + 1
+        if STATE["img_fail"]:
+            return 200, {"data": {"id": rid, "attributes": {
+                "state": "FAILED", "stateDetails": {"errors": [{"code": "IMAGE_BAD_SIZE"}]}}}}
+        state = "UPLOAD_COMPLETE" if STATE["polls"][rid] == 1 else "PREPARE_FOR_SUBMISSION"
+        return 200, {"data": {"id": rid, "attributes": {"state": state, "stateDetails": None}}}
+    if method == "GET" and path.startswith("/appScreenshots/"):
+        return 200, {"data": {"id": path.rsplit("/", 1)[1], "attributes": {
+            "assetDeliveryState": {"state": "COMPLETE"}}}}
+    if method == "POST" and path == "/appAssetLibraryPlacements":
+        STATE["seq"] += 1
+        return 201, {"data": {"id": f"PL{STATE['seq']}"}}
+    if method == "POST" and path == "/appAssetLibraryPlacementOrderingRequests":
+        return 201, {"data": {"id": "ORD1"}}
+    if method == "POST" and path == "/appScreenshotSets":
+        return 201, {"data": {"id": "SS-new", "attributes": body["data"]["attributes"]}}
+    if method == "DELETE":
+        return 204, None
+    return None
+
+
 def fake_api(method, path, tok, body=None):
     calls.append((method, path, body))
+    hit = fake_shots_api(method, path, body)
+    if hit is not None:
+        return hit
     if path.startswith("/apps?filter[bundleId]"):
         return 200, {"data": [{"id": "APP1", "attributes": {"name": "Secretly a Witch"}}]}
     if path.startswith("/apps/APP1/appStoreVersions"):
@@ -123,6 +221,9 @@ stub.api = fake_api
 sys.modules["setup_internal_testing"] = stub
 
 import asc_metadata  # noqa: E402
+asc_metadata.fetch_bytes = fake_fetch
+asc_metadata.put_part = fake_put
+asc_metadata.POLL_SECONDS = 0
 
 BASE_ENV = {"ASC_KEY_ID": "k", "ASC_ISSUER_ID": "i", "ASC_KEY_P8": "p",
             "APP_BUNDLE_ID": "com.sageryza.secretlyawitch"}
@@ -133,6 +234,8 @@ FIELD_ENVS = ["GITHUB_ACTIONS", "VERSION_STRING", "LOCALE", "DRY_RUN", "FIELDS_J
 
 def run(**env):
     calls.clear()
+    puts.clear()
+    STATE["polls"] = {}
     for k in FIELD_ENVS:
         os.environ.pop(k, None)
     os.environ.update(BASE_ENV)
@@ -413,6 +516,126 @@ for bad, why in (({"contentRightsDeclaration": "MAYBE"}, "contentRightsDeclarati
                  ({"availability": "USA"}, "takes only \"all\"")):
     code, out = run(DRY_RUN="false", FIELDS_JSON=json.dumps(bad))
     check(f"refused before the API: {why}", code == 1 and why in out and not calls, out)
+
+print("screenshots: the asset library")
+L = [f"https://files.example/large-{i}.png" for i in (1, 2, 3)]
+M = [f"https://files.example/medium-{i}.png" for i in (1, 2)]
+BIG, MED = "IPHONE_DYNAMIC_ISLAND_LARGE_PROFILE", "IPHONE_DYNAMIC_ISLAND_MEDIUM_PROFILE"
+STATE["placed"] = [
+    {"id": "OLD1", "attributes": {"placementType": "APP_SCREENSHOT", "placementGroup": BIG}},
+    {"id": "OLD2", "attributes": {"placementType": "APP_SCREENSHOT", "placementGroup": BIG}},
+    {"id": "KEEP1", "attributes": {"placementType": "APP_PREVIEW", "placementGroup": BIG}},
+    {"id": "KEEP2", "attributes": {"placementType": "APP_SCREENSHOT", "placementGroup": "IPAD_PROFILE"}}]
+writes = lambda: [c for c in calls if c[0] != "GET"]
+code, out = run(DRY_RUN="true", FIELDS_JSON=json.dumps({"screenshots": L + M}))
+check("a dry run measures the files and groups them by size",
+      code == 0 and f"{BIG}: 3 file(s)" in out and f"{MED}: 2 file(s)" in out
+      and "1320x2868" in out and "spec i1206x2622a0" in out, out)
+check("a dry run says what shows now and what would", f"{BIG}: shows 2 now, would show 3" in out
+      and f"{MED}: shows 0 now, would show 2" in out, out)
+check("a dry run uploads and writes nothing", not writes() and not puts, str(writes()))
+check("a dry run's before-submitting block counts the placements",
+      f"placements [en-US]: APP_PREVIEW {BIG} x1" in out and f"APP_SCREENSHOT {BIG} x2" in out, out)
+
+code, out = run(DRY_RUN="false", FIELDS_JSON=json.dumps({"screenshots": L + M}))
+check("screenshots alone are something to write", code == 0, out)
+res = [c for c in calls if c[0] == "POST" and c[1] == "/appAssetLibraryImages"]
+check("each file is reserved once in the app's library", len(res) == 5 and all(
+    c[2]["data"]["relationships"]["assetLibrary"]["data"]["id"] == "LIB1"
+    and c[2]["data"]["attributes"]["category"] == "APP_SCREENSHOTS_AND_PREVIEWS"
+    and c[2]["data"]["attributes"]["fileName"].startswith("screenshot-") for c in res), str(res)[:400])
+sizes = [c[2]["data"]["attributes"]["fileSize"] for c in res]
+check("every byte is uploaded, in the operations' own ranges",
+      len(puts) == 10 and [len(a[1]) + len(b[1]) for a, b in zip(puts[0::2], puts[1::2])] == sizes
+      and all(fake_fetch(u) == a[1] + b[1] for u, a, b in zip(L + M, puts[0::2], puts[1::2])))
+commits = [c for c in calls if c[0] == "PATCH" and c[1].startswith("/appAssetLibraryImages/")]
+check("the commit is uploaded:true and nothing else (no checksum on this road)",
+      len(commits) == 5 and all(c[2]["data"]["attributes"] == {"uploaded": True} for c in commits))
+dels = [c[1] for c in calls if c[0] == "DELETE"]
+check("the group's old screenshots are removed, and nothing else",
+      sorted(dels) == ["/appAssetLibraryPlacements/OLD1", "/appAssetLibraryPlacements/OLD2"], str(dels))
+pls = [c[2]["data"] for c in calls if c[0] == "POST" and c[1] == "/appAssetLibraryPlacements"]
+check("each image is placed as a screenshot in its size's group, in order",
+      [p["attributes"]["placementGroup"] for p in pls] == [BIG] * 3 + [MED] * 2
+      and all(p["attributes"]["placementType"] == "APP_SCREENSHOT"
+              and p["relationships"]["appStoreVersionLocalization"]["data"]["id"] == "L1" for p in pls)
+      and [p["relationships"]["image"]["data"]["id"] for p in pls]
+      == [c[1].rsplit("/", 1)[1] for c in commits], str(pls)[:600])
+order = [c[2]["data"] for c in calls if c[1] == "/appAssetLibraryPlacementOrderingRequests"]
+check("the order is sent for each group", len(order) == 2
+      and order[0]["attributes"]["placementGroup"] == BIG
+      and len(order[0]["relationships"]["orderedPlacements"]["data"]) == 3, str(order)[:400])
+first_place = next(i for i, c in enumerate(calls) if c[1] == "/appAssetLibraryPlacements")
+last_poll = max(i for i, c in enumerate(calls) if c[0] == "GET" and c[1].startswith("/appAssetLibraryImages/"))
+check("nothing is placed until Apple has processed every file", last_poll < first_place)
+check("Apple's upload urls are never printed", "SECRET" not in out and "upload.example" not in out, out)
+
+done = fake_fetch(L[0])
+import hashlib as _h
+STATE["lib_images"] = [{"id": "HAVE1", "attributes": {
+    "fileName": f"screenshot-1320x2868-{_h.md5(done).hexdigest()[:12]}.png",
+    "fileSize": len(done), "state": "PREPARE_FOR_SUBMISSION"}}]
+code, out = run(DRY_RUN="false", FIELDS_JSON=json.dumps({"screenshots": L[:2]}))
+res = [c for c in calls if c[0] == "POST" and c[1] == "/appAssetLibraryImages"]
+pls = [c[2]["data"]["relationships"]["image"]["data"]["id"] for c in calls
+       if c[0] == "POST" and c[1] == "/appAssetLibraryPlacements"]
+check("a file an earlier run uploaded is placed again, not uploaded twice",
+      code == 0 and len(res) == 1 and pls[0] == "HAVE1" and len(puts) == 2, out)
+STATE["lib_images"][0]["attributes"]["state"] = "FAILED"
+code, out = run(DRY_RUN="false", FIELDS_JSON=json.dumps({"screenshots": L[:1]}))
+check("a failed earlier upload is cleared and sent again",
+      code == 0 and "/appAssetLibraryImages/HAVE1" in [c[1] for c in calls if c[0] == "DELETE"]
+      and len([c for c in calls if c[0] == "POST" and c[1] == "/appAssetLibraryImages"]) == 1, out)
+STATE["lib_images"] = []
+
+STATE["img_fail"] = True
+code, out = run(DRY_RUN="false", FIELDS_JSON=json.dumps({"screenshots": L[:2]}))
+check("a file Apple cannot process stops the run before anything is placed or removed",
+      code == 1 and "IMAGE_BAD_SIZE" in out
+      and not [c for c in calls if c[1] == "/appAssetLibraryPlacements" or c[0] == "DELETE"], out)
+STATE["img_fail"] = False
+
+code, out = run(DRY_RUN="false", FIELDS_JSON=json.dumps({"screenshots": {"MY_GROUP": M}}))
+pls = [c[2]["data"]["attributes"]["placementGroup"] for c in calls
+       if c[0] == "POST" and c[1] == "/appAssetLibraryPlacements"]
+check("a group named by hand is used as named", code == 0 and pls == ["MY_GROUP"] * 2, out)
+
+for bad, why in (({"screenshots": ["https://files.example/alpha-1.png"]}, "has transparency"),
+                 ({"screenshots": ["https://files.example/notimage-1.png"]}, "not a PNG or JPEG"),
+                 ({"screenshots": ["https://files.example/missing-1.png"]}, "could not download"),
+                 ({"screenshots": ["https://files.example/odd-1.png"]}, "no screenshot specification"),
+                 ({"screenshots": [f"https://files.example/large-{i}.png" for i in range(11)]},
+                  "Apple's limit is 10")):
+    code, out = run(DRY_RUN="false", FIELDS_JSON=json.dumps(bad))
+    check(f"refused before any write: {why}", code == 1 and why in out and not writes() and not puts, out)
+for bad, why in (({"screenshots": ["http://files.example/large-1.png"]}, "must be an https url"),
+                 ({"screenshots": []}, "must be a list of https urls"),
+                 ({"screenshots": "https://files.example/large-1.png"}, "must be a list of https urls"),
+                 ({"screenshots": {"G": [f"https://files.example/large-{i}.png" for i in range(11)]}},
+                  "Apple's limit is 10"),
+                 ({"screenshots": L, "screenshotsVia": "ftp"}, "takes one of")):
+    code, out = run(DRY_RUN="false", FIELDS_JSON=json.dumps(bad))
+    check(f"refused before the API: {why}", code == 1 and why in out and not calls, out)
+
+print("screenshots: the older screenshot sets")
+code, out = run(DRY_RUN="true", FIELDS_JSON=json.dumps({"screenshots": L + M, "screenshotsVia": "sets"}))
+check("a dry run of the sets road writes nothing and names the display types",
+      code == 0 and "APP_IPHONE_67: shows 2 now, would show 3" in out
+      and "APP_IPHONE_61: shows 0 now, would show 2" in out and not writes() and not puts, out)
+code, out = run(DRY_RUN="false", FIELDS_JSON=json.dumps({"screenshots": L + M, "screenshotsVia": "sets"}))
+made = [c[2]["data"]["attributes"]["screenshotDisplayType"] for c in calls
+        if c[0] == "POST" and c[1] == "/appScreenshotSets"]
+res = [c[2]["data"]["relationships"]["appScreenshotSet"]["data"]["id"] for c in calls
+       if c[0] == "POST" and c[1] == "/appScreenshots"]
+commits = [c[2]["data"]["attributes"] for c in calls if c[0] == "PATCH" and c[1].startswith("/appScreenshots/")]
+check("only the missing set is made, and each file goes into its size's set",
+      code == 0 and made == ["APP_IPHONE_61"] and res == ["SS1"] * 3 + ["SS-new"] * 2, out)
+check("the set's old screenshots are removed",
+      sorted(c[1] for c in calls if c[0] == "DELETE") == ["/appScreenshots/a", "/appScreenshots/b"])
+check("each commit carries the whole file's MD5", len(commits) == 5 and all(
+    a == {"uploaded": True, "sourceFileChecksum": _h.md5(fake_fetch(u)).hexdigest()}
+    for a, u in zip(commits, L + M)), str(commits))
+STATE["placed"] = []
 
 print()
 print("FAILED: " + ", ".join(fails) if fails else "all checks passed")

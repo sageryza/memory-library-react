@@ -37,7 +37,22 @@ A version that failed review is editable again (state `REJECTED` /
 metadata + submit, no new version needed. **Two things Apple does NOT expose in
 the API**: the reviewer's rejection message and any Resolution Center reply —
 those stay with Sophie, so ask her to paste the message rather than guessing.
-Screenshot upload is possible via the API but is NOT built.
+**Screenshots upload through `asc-metadata.yml` (2026-11-30):** `fields_json`
+`{"screenshots": [https urls of PNG/JPEG files, in App Store order]}` — the
+files are grouped by their pixel size, reserved, uploaded and committed once
+in the app's **App Asset Library**, then placed on the version as
+`APP_SCREENSHOT` in the size's placement group (read from Apple's reference
+data), replacing what that group showed. Apple marks the older
+`appScreenshotSets` / `appScreenshots` resources deprecated (its reference,
+read 2026-11-30); `"screenshotsVia": "sets"` still uses them if the library
+refuses. Dry run first: it measures every file and says what would change.
+The urls are printed in the public log, so host only what the App Store will
+show anyway. Apple's sizes (same page, same day): an iPhone app needs at
+least one at 1179x2556 or 1206x2622; 1320x2868 is the large-display size.
+**EVERY request answers 403 `FORBIDDEN.REQUIRED_AGREEMENTS_MISSING_OR_EXPIRED`
+when a new agreement is waiting for the Account Holder** (2026-10-05, and
+again from some day after 2026-11-10): nothing here can accept it, it is hers,
+in App Store Connect's Business page or the banner on its home page.
 
 ## Design rules (forever)
 - **No pills.** Never use fully-rounded / pill-shaped buttons or chips. Buttons
