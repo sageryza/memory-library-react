@@ -36,6 +36,19 @@ THE SUBMISSION SETTINGS NO LISTING FIELD COVERS (FIELDS_JSON only):
 needs and says what it would set; a price or availability already set is left
 alone, and a paid price is never replaced.
 
+SCREENSHOTS (FIELDS_JSON only): "screenshots" is a list of https urls of PNG
+or JPEG files, in the order the App Store should show them; they are grouped
+by their pixel size, so one list can carry more than one iPhone size. It may
+instead be an object naming each group itself: {"<placement group>": [urls]}.
+They go through Apple's App Asset Library (upload each image once, then place
+it on the version) — the set-based appScreenshots resources are marked
+deprecated in Apple's reference (read 2026-11-30). "screenshotsVia": "sets"
+uses those older resources instead, should the library refuse. Either way the
+screenshots a group already shows are REPLACED by the ones given. A dry run
+downloads and measures every file, reads what the version shows now and says
+what it would upload; it writes nothing. The urls are printed in this PUBLIC
+log, and Apple's upload urls are never printed.
+
 COPYING THE REVIEW CONTACT FROM ANOTHER APP: FIELDS_JSON may carry
 "copyContactFrom": "<bundle id>". The contact name, phone and email are then
 read from that app's App Review details and written here, so a phone number
@@ -55,9 +68,14 @@ Env: ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8 (base64), APP_BUNDLE_ID,
      plus DESCRIPTION, KEYWORDS, SUBTITLE, PROMOTIONAL_TEXT, WHATS_NEW,
      REVIEW_NOTES as convenience env vars for the six most-edited fields.
 """
+import hashlib
 import json
 import os
+import struct
 import sys
+import time
+import urllib.error
+import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from setup_internal_testing import token, api  # reuse the JWT + API helpers
@@ -93,6 +111,16 @@ REVIEW_FIELDS = {
 BOOL_FIELDS = {"demoAccountRequired"}
 CONTACT_FIELDS = ("contactFirstName", "contactLastName", "contactPhone", "contactEmail")
 COPY_KEY = "copyContactFrom"   # FIELDS_JSON only — see the docstring
+SHOTS_KEY = "screenshots"      # FIELDS_JSON only — see the docstring
+SHOTS_VIA_KEY = "screenshotsVia"
+SHOTS_VIA = ("library", "sets")
+SHOTS_MAX = 10                 # Apple's limit per device size
+# Pixel size -> the display type of the deprecated set-based resources, for
+# "screenshotsVia": "sets" (Apple's screenshot specifications, read 2026-11-30).
+SET_TYPES = {(1260, 2736): "APP_IPHONE_67", (1290, 2796): "APP_IPHONE_67",
+             (1320, 2868): "APP_IPHONE_67",
+             (1284, 2778): "APP_IPHONE_65", (1242, 2688): "APP_IPHONE_65",
+             (1179, 2556): "APP_IPHONE_61", (1206, 2622): "APP_IPHONE_61"}
 
 # The submission settings no listing field covers, FIELDS_JSON only — each
 # lives on its own resource, see setup(). Price takes only "free" and
@@ -165,9 +193,16 @@ def collect_fields():
         if name in SETUP_FIELDS:
             check_setup(name, val)
             continue
+        if name == SHOTS_KEY:
+            check_shots(val)
+            continue
+        if name == SHOTS_VIA_KEY:
+            if val not in SHOTS_VIA:
+                die(f"{SHOTS_VIA_KEY} takes one of {', '.join(SHOTS_VIA)}")
+            continue
         if name not in known:
             die(f"unknown field '{name}' — known fields: "
-                f"{', '.join(sorted(known) + sorted(SETUP_FIELDS))}")
+                f"{', '.join(sorted(known) + sorted(SETUP_FIELDS) + [SHOTS_KEY, SHOTS_VIA_KEY])}")
         if name in BOOL_FIELDS:
             continue
         if not isinstance(val, str):
@@ -357,6 +392,400 @@ def _is_zero(price):
         return False
 
 
+# ---------------------------------------------------------------- screenshots
+
+def check_shots(val):
+    """Validate FIELDS_JSON "screenshots" before anything touches the API."""
+    lists = list(val.values()) if isinstance(val, dict) else [val]
+    if not lists or (isinstance(val, dict) and not all(
+            isinstance(k, str) and k.strip() for k in val)):
+        die(f"{SHOTS_KEY} must be a list of https urls, or {{\"<group>\": [urls]}}")
+    for urls in lists:
+        if not isinstance(urls, list) or not urls:
+            die(f"{SHOTS_KEY} must be a list of https urls, or {{\"<group>\": [urls]}}")
+        for u in urls:
+            if not isinstance(u, str) or not u.startswith("https://"):
+                die(f"{SHOTS_KEY}: every entry must be an https url")
+        if isinstance(val, dict) and len(urls) > SHOTS_MAX:
+            die(f"{SHOTS_KEY}: {len(urls)} in one group, Apple's limit is {SHOTS_MAX}")
+
+
+def fetch_bytes(url):
+    """One screenshot file, downloaded whole (they are a megabyte or two)."""
+    req = urllib.request.Request(url, headers={"User-Agent": "asc-metadata"})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        return r.read()
+
+
+def put_part(op, chunk):
+    """One of Apple's upload operations: its own method, url and headers, no
+    JWT. The url is a time-limited secret — it is never printed."""
+    req = urllib.request.Request(op["url"], data=chunk, method=op.get("method") or "PUT")
+    for h in op.get("requestHeaders") or []:
+        req.add_header(h["name"], h["value"])
+    with urllib.request.urlopen(req, timeout=180) as r:
+        return r.status
+
+
+def image_info(data):
+    """(width, height, has_alpha, extension, mime) of a PNG or JPEG, read off
+    its own header; None for anything else."""
+    if data[:8] == b"\x89PNG\r\n\x1a\n" and data[12:16] == b"IHDR" and len(data) > 26:
+        w, h = struct.unpack(">II", data[16:24])
+        alpha = data[25] in (4, 6) or b"tRNS" in data[:4096]
+        return w, h, alpha, ".png", "image/png"
+    if data[:2] == b"\xff\xd8":
+        i = 2
+        while i + 9 < len(data):
+            if data[i] != 0xFF:
+                i += 1
+                continue
+            marker = data[i + 1]
+            if marker in (0xD8, 0x01) or 0xD0 <= marker <= 0xD7:
+                i += 2
+                continue
+            size = struct.unpack(">H", data[i + 2:i + 4])[0]
+            if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+                h, w = struct.unpack(">HH", data[i + 5:i + 9])
+                return w, h, False, ".jpg", "image/jpeg"
+            i += 2 + size
+    return None
+
+
+def load_shots(urls):
+    """Download and measure every file. A file that is not a PNG or JPEG, or
+    that has transparency (Apple refuses it), stops the run before any write."""
+    shots = []
+    for n, u in enumerate(urls, 1):
+        try:
+            data = fetch_bytes(u)
+        except Exception as e:
+            die(f"{SHOTS_KEY}: could not download file {n} ({type(e).__name__})")
+        info = image_info(data)
+        if not info:
+            die(f"{SHOTS_KEY}: file {n} is not a PNG or JPEG")
+        w, h, alpha, ext, mime = info
+        if alpha:
+            die(f"{SHOTS_KEY}: file {n} has transparency, which Apple refuses")
+        md5 = hashlib.md5(data).hexdigest()
+        shots.append({"n": n, "data": data, "w": w, "h": h, "md5": md5, "mime": mime,
+                      "name": f"screenshot-{w}x{h}-{md5[:12]}{ext}"})
+    return shots
+
+
+def upload_parts(shot, ops, what):
+    for op in ops or []:
+        off, length = int(op.get("offset") or 0), int(op.get("length") or 0)
+        try:
+            st = put_part(op, shot["data"][off:off + length])
+        except urllib.error.HTTPError as e:
+            die(f"{what}: Apple's storage answered {e.code} for file {shot['n']}")
+        except Exception as e:
+            die(f"{what}: upload of file {shot['n']} failed ({type(e).__name__})")
+        if st not in (200, 201, 204):
+            die(f"{what}: Apple's storage answered {st} for file {shot['n']}")
+
+
+def paged(path, what, soft=False):
+    """Every item of a list read, following Apple's next links."""
+    out, url = [], path
+    for _ in range(20):
+        st, d = api("GET", url, tok)
+        if st != 200 or not isinstance(d, dict):
+            if soft:
+                return None, apple_error(st, d)
+            die(f"{what}: {apple_error(st, d)}")
+        out += d.get("data") or []
+        url = (d.get("links") or {}).get("next")
+        if not url:
+            break
+    return (out, None) if soft else out
+
+
+def must(method, path, body, what, ok=(200, 201, 204)):
+    st, d = api(method, path, tok, body)
+    if st not in ok:
+        detail = ""
+        errs = d.get("errors") if isinstance(d, dict) else None
+        if isinstance(errs, list) and errs and isinstance(errs[0], dict):
+            detail = f" — {errs[0].get('detail') or errs[0].get('title') or ''}"
+        die(f"{what}: {apple_error(st, d)}{detail}")
+    return d if isinstance(d, dict) else {}
+
+
+def spec_of(ref, shot):
+    """The image specification whose exact size this file has and that a
+    screenshot placement takes (appAssetLibraryRefData.imageSpecs)."""
+    for sp in ref.get("imageSpecs") or []:
+        d = sp.get("dimensions") or {}
+        if (d.get("minWidth", 0) <= shot["w"] <= d.get("maxWidth", 0)
+                and d.get("minHeight", 0) <= shot["h"] <= d.get("maxHeight", 0)
+                and "APP_SCREENSHOT" in (sp.get("compatiblePlacementTypes") or [])):
+            return sp
+    return None
+
+
+def screenshot_type(ref):
+    """The APP_SCREENSHOT entry of the reference data's placementTypes."""
+    pts = ref.get("placementTypes")
+    if isinstance(pts, dict):
+        return pts.get("APP_SCREENSHOT")
+    for pt in pts or []:
+        if isinstance(pt, dict) and "APP_SCREENSHOT" in [v for v in pt.values() if isinstance(v, str)]:
+            return pt
+    return None
+
+
+def groups_of(ref, spec_id):
+    """The placement groups whose screenshot slot takes this specification:
+    placementTypes → APP_SCREENSHOT → specMappings → the group's specs."""
+    pt = screenshot_type(ref) or {}
+    maps = pt.get("specMappings")
+    items = list(maps.items()) if isinstance(maps, dict) else [(None, m) for m in maps or []]
+    out = []
+    for key, m in items:
+        specs = m.get("specs") if isinstance(m, dict) else m
+        ids = [(x.get("specId") or x.get("id")) if isinstance(x, dict) else x for x in specs or []]
+        if spec_id not in ids:
+            continue
+        gid = key or next((m.get(k) for k in ("placementGroup", "placementProfileGroup",
+                                              "groupId", "group", "id", "name")
+                           if isinstance(m.get(k), str)), None)
+        if gid and gid not in out:
+            out.append(gid)
+    return out
+
+
+def group_shots(val, via, ref):
+    """{group: [shots]} in the order given. A plain list is grouped by pixel
+    size — the library's own reference data names the group, the set-based
+    road has the SET_TYPES table."""
+    if isinstance(val, dict):
+        return {g.strip(): load_shots(urls) for g, urls in val.items()}
+    groups = {}
+    for shot in load_shots(val):
+        if via == "sets":
+            g = SET_TYPES.get((shot["w"], shot["h"]))
+            if not g:
+                die(f"{SHOTS_KEY}: file {shot['n']} is {shot['w']}x{shot['h']}, "
+                    "not a size this script knows a display type for")
+        else:
+            sp = spec_of(ref, shot)
+            if not sp:
+                die(f"{SHOTS_KEY}: file {shot['n']} is {shot['w']}x{shot['h']}, "
+                    "which no screenshot specification of Apple's takes")
+            found = groups_of(ref, sp.get("specId"))
+            if len(found) != 1:
+                print("  the reference data's screenshot entry, for a look: "
+                      + json.dumps(screenshot_type(ref))[:3000])
+                die(f"{SHOTS_KEY}: file {shot['n']} ({shot['w']}x{shot['h']}, spec "
+                    f"{sp.get('shortName')}) fits {len(found)} placement groups "
+                    f"({', '.join(found) or 'none'}) — name the group: "
+                    f"{{\"<group>\": [urls]}}")
+            g = found[0]
+            shot["spec"] = sp.get("shortName")
+        groups.setdefault(g, []).append(shot)
+    for g, shots in groups.items():
+        if len(shots) > SHOTS_MAX:
+            die(f"{SHOTS_KEY}: {len(shots)} for {g}, Apple's limit is {SHOTS_MAX}")
+    return groups
+
+
+def say_plan(groups):
+    for g, shots in groups.items():
+        print(f"  {g}: {len(shots)} file(s)")
+        for sh in shots:
+            print(f"    {sh['n']}. {sh['w']}x{sh['h']}, {len(sh['data']) / 1e6:.1f} MB"
+                  + (f", spec {sh['spec']}" if sh.get("spec") else ""))
+
+
+def wait_for(ids, path, read, good, bad, what):
+    """Poll Apple's processing of each uploaded file until all are done."""
+    left, end = dict(ids), time.time() + 600
+    while left:
+        for key, rid in list(left.items()):
+            d = must("GET", path.format(rid), None, what, ok=(200,))
+            state, detail = read((d.get("data") or {}).get("attributes") or {})
+            if state in good:
+                left.pop(key)
+            elif state in bad:
+                die(f"{what}: Apple could not process file {key} ({state}) {json.dumps(detail)[:600]}")
+        if left:
+            if time.time() > end:
+                die(f"{what}: Apple was still processing {len(left)} file(s) after 10 minutes")
+            time.sleep(POLL_SECONDS)
+
+
+POLL_SECONDS = 5
+LIB_DONE = {"PREPARE_FOR_SUBMISSION", "READY_FOR_REVIEW", "WAITING_FOR_REVIEW",
+            "IN_REVIEW", "ACCEPTED", "APPROVED"}
+LIB_DEAD = {"FAILED", "REJECTED", "ARCHIVED"}
+
+
+def shots_via_library(app, locs, val, dry):
+    """Apple's App Asset Library: reserve, upload and commit each image once
+    in the app's library, wait for processing, then place it on the version's
+    localization as an APP_SCREENSHOT in its placement group, in order."""
+    d = must("GET", f"/apps/{app['id']}/assetLibrary", None, "asset library", ok=(200,))
+    lib = (d.get("data") or {}).get("id")
+    if not lib:
+        die("asset library: the app has none")
+    d = must("GET", "/appAssetLibraryRefData", None, "asset reference data", ok=(200,))
+    data = d.get("data") or {}
+    ref = (data[0] if isinstance(data, list) and data else data).get("attributes") or {}
+    groups = group_shots(val, "library", ref)
+    say_plan(groups)
+
+    now = {}
+    for loc in locs:
+        rows = paged(f"/appStoreVersionLocalizations/{loc['id']}/placements?limit=200",
+                     "placements on the version")
+        now[loc["id"]] = [r for r in rows
+                          if (r.get("attributes") or {}).get("placementType") == "APP_SCREENSHOT"]
+        for g in groups:
+            n = sum(1 for r in now[loc["id"]]
+                    if (r.get("attributes") or {}).get("placementGroup") == g)
+            print(f"  [{loc['attributes'].get('locale')}] {g}: shows {n} now, "
+                  f"{'would show' if dry else 'will show'} {len(groups[g])}")
+    if dry:
+        return
+
+    have = paged(f"/appAssetLibraries/{lib}/images?filter[category]=APP_SCREENSHOTS_AND_PREVIEWS"
+                 "&limit=200", "library images")
+    image_of = {}                      # md5 -> library image id
+    fresh = {}
+    for shots in groups.values():
+        for sh in shots:
+            if sh["md5"] in image_of:
+                continue
+            twin = next((i for i in have
+                         if (i.get("attributes") or {}).get("fileName") == sh["name"]
+                         and (i.get("attributes") or {}).get("fileSize") == len(sh["data"])), None)
+            state = ((twin or {}).get("attributes") or {}).get("state")
+            if twin and (state in LIB_DONE or state == "UPLOAD_COMPLETE"):
+                image_of[sh["md5"]] = twin["id"]   # uploaded by an earlier run
+                fresh[sh["n"]] = twin["id"]
+                continue
+            if twin:                              # a half-made or failed one: start over
+                must("DELETE", f"/appAssetLibraryImages/{twin['id']}", None, "clear a failed upload")
+            d = must("POST", "/appAssetLibraryImages", {"data": {
+                "type": "appAssetLibraryImages",
+                "attributes": {"fileName": sh["name"], "fileSize": len(sh["data"]),
+                               "category": "APP_SCREENSHOTS_AND_PREVIEWS",
+                               "referenceName": f"Screenshot {sh['n']} ({sh['w']}x{sh['h']})"},
+                "relationships": {"assetLibrary": {"data": {
+                    "type": "appAssetLibraries", "id": lib}}}}}, "reserve a screenshot")
+            img = d.get("data") or {}
+            upload_parts(sh, (img.get("attributes") or {}).get("uploadOperations"), "upload a screenshot")
+            must("PATCH", f"/appAssetLibraryImages/{img['id']}", {"data": {
+                "type": "appAssetLibraryImages", "id": img["id"],
+                "attributes": {"uploaded": True}}}, "commit a screenshot")
+            image_of[sh["md5"]] = img["id"]
+            fresh[sh["n"]] = img["id"]
+            print(f"  uploaded file {sh['n']}")
+    wait_for(fresh, "/appAssetLibraryImages/{}",
+             lambda a: (a.get("state"), a.get("stateDetails")),
+             LIB_DONE, LIB_DEAD, "screenshot processing")
+
+    for loc in locs:
+        tag = loc["attributes"].get("locale")
+        for g, shots in groups.items():
+            old = [r for r in now[loc["id"]]
+                   if (r.get("attributes") or {}).get("placementGroup") == g]
+            for r in old:
+                must("DELETE", f"/appAssetLibraryPlacements/{r['id']}", None, "remove a screenshot")
+            placed = []
+            for sh in shots:
+                d = must("POST", "/appAssetLibraryPlacements", {"data": {
+                    "type": "appAssetLibraryPlacements",
+                    "attributes": {"placementType": "APP_SCREENSHOT", "placementGroup": g},
+                    "relationships": {
+                        "image": {"data": {"type": "appAssetLibraryImages",
+                                           "id": image_of[sh["md5"]]}},
+                        "appStoreVersionLocalization": {"data": {
+                            "type": "appStoreVersionLocalizations", "id": loc["id"]}}}}},
+                    "place a screenshot")
+                placed.append((d.get("data") or {}).get("id"))
+            if len(placed) > 1:
+                must("POST", "/appAssetLibraryPlacementOrderingRequests", {"data": {
+                    "type": "appAssetLibraryPlacementOrderingRequests",
+                    "attributes": {"placementGroup": g},
+                    "relationships": {
+                        "orderedPlacements": {"data": [
+                            {"type": "appAssetLibraryPlacements", "id": i} for i in placed]},
+                        "appStoreVersionLocalization": {"data": {
+                            "type": "appStoreVersionLocalizations", "id": loc["id"]}}}}},
+                    "order the screenshots")
+            print(f"  [{tag}] {g}: {len(placed)} screenshots placed"
+                  + (f", {len(old)} removed" if old else ""))
+
+
+def shots_via_sets(locs, val, dry):
+    """The deprecated set-based road: a screenshot set per display type on the
+    localization, each file reserved in it, uploaded and committed with its
+    MD5, in order."""
+    groups = group_shots(val, "sets", {})
+    say_plan(groups)
+    for loc in locs:
+        tag = loc["attributes"].get("locale")
+        sets = paged(f"/appStoreVersionLocalizations/{loc['id']}/appScreenshotSets?limit=50",
+                     "screenshot sets")
+        for g, shots in groups.items():
+            st_ = next((x for x in sets
+                        if (x.get("attributes") or {}).get("screenshotDisplayType") == g), None)
+            old = paged(f"/appScreenshotSets/{st_['id']}/appScreenshots?limit=50",
+                        "screenshots in the set") if st_ else []
+            print(f"  [{tag}] {g}: shows {len(old)} now, "
+                  f"{'would show' if dry else 'will show'} {len(shots)}")
+            if dry:
+                continue
+            if not st_:
+                d = must("POST", "/appScreenshotSets", {"data": {
+                    "type": "appScreenshotSets",
+                    "attributes": {"screenshotDisplayType": g},
+                    "relationships": {"appStoreVersionLocalization": {"data": {
+                        "type": "appStoreVersionLocalizations", "id": loc["id"]}}}}},
+                    "make a screenshot set")
+                st_ = d.get("data") or {}
+            for r in old:
+                must("DELETE", f"/appScreenshots/{r['id']}", None, "remove a screenshot")
+            made = {}
+            for sh in shots:
+                d = must("POST", "/appScreenshots", {"data": {
+                    "type": "appScreenshots",
+                    "attributes": {"fileName": sh["name"], "fileSize": len(sh["data"])},
+                    "relationships": {"appScreenshotSet": {"data": {
+                        "type": "appScreenshotSets", "id": st_["id"]}}}}},
+                    "reserve a screenshot")
+                row = d.get("data") or {}
+                upload_parts(sh, (row.get("attributes") or {}).get("uploadOperations"),
+                             "upload a screenshot")
+                must("PATCH", f"/appScreenshots/{row['id']}", {"data": {
+                    "type": "appScreenshots", "id": row["id"],
+                    "attributes": {"uploaded": True, "sourceFileChecksum": sh["md5"]}}},
+                    "commit a screenshot")
+                made[sh["n"]] = row["id"]
+                print(f"  uploaded file {sh['n']}")
+            wait_for(made, "/appScreenshots/{}",
+                     lambda a: ((a.get("assetDeliveryState") or {}).get("state"),
+                                (a.get("assetDeliveryState") or {}).get("errors")),
+                     {"COMPLETE"}, {"FAILED"}, "screenshot processing")
+            print(f"  [{tag}] {g}: {len(made)} screenshots in the set"
+                  + (f", {len(old)} removed" if old else ""))
+
+
+def screenshots(app, ver_locs, val, via, locale, dry):
+    print(f"\n--- screenshots (through {'the asset library' if via == 'library' else 'screenshot sets'}) ---")
+    locs = [l for l in ver_locs if not locale or l["attributes"].get("locale") == locale]
+    if not locs:
+        die(f"no version localization matched locale '{locale}'")
+    if via == "sets":
+        shots_via_sets(locs, val, dry)
+    else:
+        shots_via_library(app, locs, val, dry)
+
+
+
 def patch_localizations(kind, locs, fields, locale, dry):
     """PATCH the given fields onto every (or one) localization of a resource."""
     done = 0
@@ -521,6 +950,17 @@ def readiness(app, ver, info, ver_locs):
         print(f"  screenshots [{loc['attributes'].get('locale')}]: "
               f"{', '.join(shown) if shown else err or 'none'}")
 
+    for loc in ver_locs:   # the asset library's placements, the newer road
+        d, err = get(f"/appStoreVersionLocalizations/{loc['id']}/placements?limit=200")
+        tally = {}
+        for r in (d or {}).get("data") or []:
+            a = r.get("attributes") or {}
+            k = f"{a.get('placementType')} {a.get('placementGroup')}"
+            tally[k] = tally.get(k, 0) + 1
+        print(f"  placements [{loc['attributes'].get('locale')}]: "
+              + (", ".join(f"{k} x{n}" for k, n in sorted(tally.items()))
+                 if tally else err or "none"))
+
     d, err = get(f"/appStoreVersions/{ver['id']}/build")
     b = (d or {}).get("data")
     print(f"  build on this version: "
@@ -549,6 +989,8 @@ def main():
     dry = os.environ.get("DRY_RUN", "true").lower() != "false"
     fields = collect_fields()
     copy_from = fields.pop(COPY_KEY, "").strip()
+    shots = fields.pop(SHOTS_KEY, None)
+    shots_via = fields.pop(SHOTS_VIA_KEY, SHOTS_VIA[0])
     if copy_from:
         copied = copied_contact(copy_from)
         # Mask the copied phone and email for the rest of this PUBLIC log, so
@@ -561,7 +1003,7 @@ def main():
             fields.setdefault(k, v)
         show(copied, CONTACT_FIELDS, f"contact copied from {copy_from}")
 
-    if not dry and not fields:
+    if not dry and not fields and not shots:
         die("nothing to write — supply at least one field, or set DRY_RUN=true "
             "to read the current metadata")
 
@@ -580,7 +1022,7 @@ def main():
     # ---- the appStoreVersion (description, keywords, promo text, what's new)
     ver = None
     ver_locs = []
-    if ver_fields or review_fields or setup_fields or dry:
+    if ver_fields or review_fields or setup_fields or shots or dry:
         st, d = api("GET", f"/apps/{app_id}/appStoreVersions?limit=10"
                            "&fields[appStoreVersions]=versionString,appVersionState,platform", tok)
         if st != 200:
@@ -604,7 +1046,7 @@ def main():
         if state not in EDITABLE and not dry:
             die(f"version is {state}, which Apple does not allow metadata edits on")
 
-    if ver is not None and (ver_fields or dry):
+    if ver is not None and (ver_fields or shots or dry):
         st, d = api("GET", f"/appStoreVersions/{ver['id']}/appStoreVersionLocalizations"
                            "?limit=20", tok)
         if st != 200:
@@ -684,6 +1126,14 @@ def main():
             if not dry:
                 raise
             setup_stopped = True   # the reason is printed above; a real run would stop there
+
+    if shots:
+        try:
+            screenshots(app, ver_locs, shots, shots_via, locale, dry)
+        except SystemExit:
+            if not dry:
+                raise
+            setup_stopped = True
 
     if dry:
         readiness(app, ver, info, ver_locs)
