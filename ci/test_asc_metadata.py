@@ -36,6 +36,12 @@ def fake_fetch(url):
         return b"<html>nope</html>"
     if "alpha" in url:
         return png(1320, 2868, color=6)
+    if "latetrns" in url:      # a palette PNG whose tRNS sits after a big text chunk
+        import struct, zlib
+        head = png(1320, 2868, color=3, pad=0)
+        chunk = lambda k, d: struct.pack(">I", len(d)) + k + d + struct.pack(">I", zlib.crc32(k + d))
+        return (head + chunk(b"tEXt", b"x" * 9000) + chunk(b"PLTE", b"\0\0\0")
+                + chunk(b"tRNS", b"\0") + chunk(b"IDAT", b"\0" * 64))
     if "odd" in url:
         return png(1000, 1000)
     n = int(url.rsplit("-", 1)[1].split(".")[0])
@@ -57,12 +63,16 @@ REF = {"imageSpecs": [
     {"specId": "S-H", "shortName": "i1000x1000a0",
      "dimensions": {"minWidth": 1000, "maxWidth": 1000, "minHeight": 1000, "maxHeight": 1000},
      "compatiblePlacementTypes": ["PRODUCT_PAGE_HEADER_ASSET"]}],
+    # Apple's own key names (AppAssetLibraryRefDatum): placementTypeId on the
+    # type, placementGroupId on each spec mapping. The first fixture here
+    # invented placementType / placementGroup, which the code happened to look
+    # for, so the test passed while the real reference could not be read.
     "placementTypes": [
-        {"placementType": "APP_PREVIEW", "specMappings": [
-            {"placementGroup": "IPHONE_DYNAMIC_ISLAND_LARGE_PROFILE", "specs": ["V-L"]}]},
-        {"placementType": "APP_SCREENSHOT", "specMappings": [
-            {"placementGroup": "IPHONE_DYNAMIC_ISLAND_LARGE_PROFILE", "specs": ["S-L", "S-X"]},
-            {"placementGroup": "IPHONE_DYNAMIC_ISLAND_MEDIUM_PROFILE", "specs": ["S-M"]}]}]}
+        {"placementTypeId": "APP_PREVIEW", "specMappings": [
+            {"placementGroupId": "IPHONE_DYNAMIC_ISLAND_LARGE_PROFILE", "specs": ["V-L"]}]},
+        {"placementTypeId": "APP_SCREENSHOT", "specMappings": [
+            {"placementGroupId": "IPHONE_DYNAMIC_ISLAND_LARGE_PROFILE", "specs": ["S-L", "S-X"]},
+            {"placementGroupId": "IPHONE_DYNAMIC_ISLAND_MEDIUM_PROFILE", "specs": ["S-M"]}]}]}
 
 
 def fake_shots_api(method, path, body):
@@ -102,6 +112,9 @@ def fake_shots_api(method, path, body):
             "assetDeliveryState": {"state": "COMPLETE"}}}}
     if method == "POST" and path == "/appAssetLibraryPlacements":
         STATE["seq"] += 1
+        STATE["place_n"] = STATE.get("place_n", 0) + 1
+        if STATE.get("place_fail_at") and STATE["place_n"] == STATE["place_fail_at"]:
+            return 409, {"errors": [{"code": "STATE_ERROR.INVALID_STATE", "detail": "no"}]}
         return 201, {"data": {"id": f"PL{STATE['seq']}"}}
     if method == "POST" and path == "/appAssetLibraryPlacementOrderingRequests":
         return 201, {"data": {"id": "ORD1"}}
@@ -236,6 +249,7 @@ def run(**env):
     calls.clear()
     puts.clear()
     STATE["polls"] = {}
+    STATE["place_n"] = 0
     for k in FIELD_ENVS:
         os.environ.pop(k, None)
     os.environ.update(BASE_ENV)
@@ -554,6 +568,11 @@ check("the commit is uploaded:true and nothing else (no checksum on this road)",
 dels = [c[1] for c in calls if c[0] == "DELETE"]
 check("the group's old screenshots are removed, and nothing else",
       sorted(dels) == ["/appAssetLibraryPlacements/OLD1", "/appAssetLibraryPlacements/OLD2"], str(dels))
+big_posts = [i for i, c in enumerate(calls) if c[0] == "POST" and c[1] == "/appAssetLibraryPlacements"
+             and c[2]["data"]["attributes"]["placementGroup"] == BIG]
+first_del = min(i for i, c in enumerate(calls) if c[0] == "DELETE")
+check("they are removed only after the new ones are on (never fewer midway)",
+      max(big_posts) < first_del)
 pls = [c[2]["data"] for c in calls if c[0] == "POST" and c[1] == "/appAssetLibraryPlacements"]
 check("each image is placed as a screenshot in its size's group, in order",
       [p["attributes"]["placementGroup"] for p in pls] == [BIG] * 3 + [MED] * 2
@@ -595,12 +614,28 @@ check("a file Apple cannot process stops the run before anything is placed or re
       and not [c for c in calls if c[1] == "/appAssetLibraryPlacements" or c[0] == "DELETE"], out)
 STATE["img_fail"] = False
 
+STATE["place_fail_at"] = 2
+code, out = run(DRY_RUN="false", FIELDS_JSON=json.dumps({"screenshots": L}))
+check("a placement Apple refuses midway removes nothing the group showed",
+      code == 1 and not [c for c in calls if c[0] == "DELETE"], out)
+STATE["place_fail_at"] = 0
+keep = STATE["placed"]
+STATE["placed"] = [{"id": f"FULL{i}", "attributes": {"placementType": "APP_SCREENSHOT",
+                                                     "placementGroup": BIG}} for i in range(9)]
+code, out = run(DRY_RUN="false", FIELDS_JSON=json.dumps({"screenshots": L}))
+first_post = min(i for i, c in enumerate(calls) if c[0] == "POST" and c[1] == "/appAssetLibraryPlacements")
+last_del = max(i for i, c in enumerate(calls) if c[0] == "DELETE")
+check("with no room under Apple's limit, the old ones go first",
+      code == 0 and last_del < first_post and len([c for c in calls if c[0] == "DELETE"]) == 9, out)
+STATE["placed"] = keep
+
 code, out = run(DRY_RUN="false", FIELDS_JSON=json.dumps({"screenshots": {"MY_GROUP": M}}))
 pls = [c[2]["data"]["attributes"]["placementGroup"] for c in calls
        if c[0] == "POST" and c[1] == "/appAssetLibraryPlacements"]
 check("a group named by hand is used as named", code == 0 and pls == ["MY_GROUP"] * 2, out)
 
-for bad, why in (({"screenshots": ["https://files.example/alpha-1.png"]}, "has transparency"),
+for bad, why in (({"screenshots": ["https://files.example/alpha-1.png"]}, "alpha channel or transparency"),
+                 ({"screenshots": ["https://files.example/latetrns-1.png"]}, "alpha channel or transparency"),
                  ({"screenshots": ["https://files.example/notimage-1.png"]}, "not a PNG or JPEG"),
                  ({"screenshots": ["https://files.example/missing-1.png"]}, "could not download"),
                  ({"screenshots": ["https://files.example/odd-1.png"]}, "no screenshot specification"),
@@ -630,8 +665,11 @@ res = [c[2]["data"]["relationships"]["appScreenshotSet"]["data"]["id"] for c in 
 commits = [c[2]["data"]["attributes"] for c in calls if c[0] == "PATCH" and c[1].startswith("/appScreenshots/")]
 check("only the missing set is made, and each file goes into its size's set",
       code == 0 and made == ["APP_IPHONE_61"] and res == ["SS1"] * 3 + ["SS-new"] * 2, out)
-check("the set's old screenshots are removed",
-      sorted(c[1] for c in calls if c[0] == "DELETE") == ["/appScreenshots/a", "/appScreenshots/b"])
+dels_at = [i for i, c in enumerate(calls) if c[0] == "DELETE"]
+commits_at = [i for i, c in enumerate(calls) if c[0] == "PATCH" and c[1].startswith("/appScreenshots/")]
+check("the set's old screenshots are removed, after its new ones are in",
+      sorted(calls[i][1] for i in dels_at) == ["/appScreenshots/a", "/appScreenshots/b"]
+      and len([i for i in commits_at if i < min(dels_at)]) == 3, str(dels_at))
 check("each commit carries the whole file's MD5", len(commits) == 5 and all(
     a == {"uploaded": True, "sourceFileChecksum": _h.md5(fake_fetch(u)).hexdigest()}
     for a, u in zip(commits, L + M)), str(commits))

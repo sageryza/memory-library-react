@@ -432,7 +432,14 @@ def image_info(data):
     its own header; None for anything else."""
     if data[:8] == b"\x89PNG\r\n\x1a\n" and data[12:16] == b"IHDR" and len(data) > 26:
         w, h = struct.unpack(">II", data[16:24])
-        alpha = data[25] in (4, 6) or b"tRNS" in data[:4096]
+        alpha = data[25] in (4, 6)
+        i = 8                      # a tRNS chunk anywhere before the picture data
+        while not alpha and i + 8 <= len(data):
+            size, kind = struct.unpack(">I", data[i:i + 4])[0], data[i + 4:i + 8]
+            if kind == b"IDAT":
+                break
+            alpha = kind == b"tRNS"
+            i += 12 + size
         return w, h, alpha, ".png", "image/png"
     if data[:2] == b"\xff\xd8":
         i = 2
@@ -441,6 +448,9 @@ def image_info(data):
                 i += 1
                 continue
             marker = data[i + 1]
+            if marker == 0xFF:         # a fill byte before the marker
+                i += 1
+                continue
             if marker in (0xD8, 0x01) or 0xD0 <= marker <= 0xD7:
                 i += 2
                 continue
@@ -466,7 +476,7 @@ def load_shots(urls):
             die(f"{SHOTS_KEY}: file {n} is not a PNG or JPEG")
         w, h, alpha, ext, mime = info
         if alpha:
-            die(f"{SHOTS_KEY}: file {n} has transparency, which Apple refuses")
+            die(f"{SHOTS_KEY}: file {n} has an alpha channel or transparency, which Apple refuses")
         md5 = hashlib.md5(data).hexdigest()
         shots.append({"n": n, "data": data, "w": w, "h": h, "md5": md5, "mime": mime,
                       "name": f"screenshot-{w}x{h}-{md5[:12]}{ext}"})
@@ -538,7 +548,8 @@ def screenshot_type(ref):
 
 def groups_of(ref, spec_id):
     """The placement groups whose screenshot slot takes this specification:
-    placementTypes → APP_SCREENSHOT → specMappings → the group's specs."""
+    placementTypes (placementTypeId APP_SCREENSHOT) → specMappings
+    (placementGroupId, specs) → the group whose specs hold it."""
     pt = screenshot_type(ref) or {}
     maps = pt.get("specMappings")
     items = list(maps.items()) if isinstance(maps, dict) else [(None, m) for m in maps or []]
@@ -548,8 +559,11 @@ def groups_of(ref, spec_id):
         ids = [(x.get("specId") or x.get("id")) if isinstance(x, dict) else x for x in specs or []]
         if spec_id not in ids:
             continue
-        gid = key or next((m.get(k) for k in ("placementGroup", "placementProfileGroup",
-                                              "groupId", "group", "id", "name")
+        # Apple's reference names it placementGroupId (AppAssetLibraryRefDatum
+        # .Attributes.PlacementTypes.SpecMappings); the rest are a net.
+        gid = key or next((m.get(k) for k in ("placementGroupId", "placementGroup",
+                                              "placementProfileGroup", "groupId",
+                                              "group", "id", "name")
                            if isinstance(m.get(k), str)), None)
         if gid and gid not in out:
             out.append(gid)
@@ -617,8 +631,8 @@ def wait_for(ids, path, read, good, bad, what):
 
 
 POLL_SECONDS = 5
-LIB_DONE = {"PREPARE_FOR_SUBMISSION", "READY_FOR_REVIEW", "WAITING_FOR_REVIEW",
-            "IN_REVIEW", "ACCEPTED", "APPROVED"}
+LIB_DONE = {"PREPARE_FOR_SUBMISSION", "COMPLETE", "READY_FOR_REVIEW",
+            "WAITING_FOR_REVIEW", "IN_REVIEW", "ACCEPTED", "APPROVED"}
 LIB_DEAD = {"FAILED", "REJECTED", "ARCHIVED"}
 
 
@@ -692,8 +706,13 @@ def shots_via_library(app, locs, val, dry):
         for g, shots in groups.items():
             old = [r for r in now[loc["id"]]
                    if (r.get("attributes") or {}).get("placementGroup") == g]
-            for r in old:
-                must("DELETE", f"/appAssetLibraryPlacements/{r['id']}", None, "remove a screenshot")
+            # The new ones go on first, so a refusal midway leaves the group
+            # with more screenshots, never fewer; only when old and new
+            # together pass Apple's limit do the old ones have to go first.
+            room = len(old) + len(shots) <= SHOTS_MAX
+            if not room:
+                for r in old:
+                    must("DELETE", f"/appAssetLibraryPlacements/{r['id']}", None, "remove a screenshot")
             placed = []
             for sh in shots:
                 d = must("POST", "/appAssetLibraryPlacements", {"data": {
@@ -706,6 +725,9 @@ def shots_via_library(app, locs, val, dry):
                             "type": "appStoreVersionLocalizations", "id": loc["id"]}}}}},
                     "place a screenshot")
                 placed.append((d.get("data") or {}).get("id"))
+            if room:
+                for r in old:
+                    must("DELETE", f"/appAssetLibraryPlacements/{r['id']}", None, "remove a screenshot")
             if len(placed) > 1:
                 must("POST", "/appAssetLibraryPlacementOrderingRequests", {"data": {
                     "type": "appAssetLibraryPlacementOrderingRequests",
@@ -747,8 +769,10 @@ def shots_via_sets(locs, val, dry):
                         "type": "appStoreVersionLocalizations", "id": loc["id"]}}}}},
                     "make a screenshot set")
                 st_ = d.get("data") or {}
-            for r in old:
-                must("DELETE", f"/appScreenshots/{r['id']}", None, "remove a screenshot")
+            room = len(old) + len(shots) <= SHOTS_MAX   # as on the library road
+            if not room:
+                for r in old:
+                    must("DELETE", f"/appScreenshots/{r['id']}", None, "remove a screenshot")
             made = {}
             for sh in shots:
                 d = must("POST", "/appScreenshots", {"data": {
@@ -770,6 +794,9 @@ def shots_via_sets(locs, val, dry):
                      lambda a: ((a.get("assetDeliveryState") or {}).get("state"),
                                 (a.get("assetDeliveryState") or {}).get("errors")),
                      {"COMPLETE"}, {"FAILED"}, "screenshot processing")
+            if room:
+                for r in old:
+                    must("DELETE", f"/appScreenshots/{r['id']}", None, "remove a screenshot")
             print(f"  [{tag}] {g}: {len(made)} screenshots in the set"
                   + (f", {len(old)} removed" if old else ""))
 
