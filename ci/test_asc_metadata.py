@@ -130,6 +130,9 @@ def fake_api(method, path, tok, body=None):
     hit = fake_shots_api(method, path, body)
     if hit is not None:
         return hit
+    if method == "POST" and path == asc_metadata.BASE_V2 + "/appAvailabilities":
+        STATE["made_avail"] = True          # the read after it finds the new record
+        return 201, {"data": {"type": "appAvailabilities", "id": "AV1"}}
     if path.startswith("/apps?filter[bundleId]"):
         return 200, {"data": [{"id": "APP1", "attributes": {"name": "Secretly a Witch"}}]}
     if path.startswith("/apps/APP1/appStoreVersions"):
@@ -197,7 +200,7 @@ def fake_api(method, path, tok, body=None):
     if path == "/territories?limit=200":
         return 200, {"data": [{"id": "USA"}, {"id": "GBR"}]}
     if path.startswith("/apps/APP1/appAvailabilityV2"):
-        if STATE["ready"]:
+        if STATE["ready"] or STATE.get("made_avail"):
             return 200, {"data": {"type": "appAvailabilities", "id": "AV1"}}
         if STATE["avail"] == 404:
             return 404, {"errors": [{"code": "NOT_FOUND"}]}
@@ -259,6 +262,7 @@ def run(**env):
     puts.clear()
     STATE["polls"] = {}
     STATE["place_n"] = 0
+    STATE["made_avail"] = False
     for k in FIELD_ENVS:
         os.environ.pop(k, None)
     os.environ.update(BASE_ENV)
@@ -556,10 +560,24 @@ check("one already off sale is left alone", "GBR: already off sale" in out, out)
 code, out = run(DRY_RUN="false", FIELDS_JSON=json.dumps({"unavailableIn": ["ZZZ"]}))
 check("a territory the app does not have stops the run", code == 1 and "no territory ZZZ" in out
       and not [c for c in calls if c[0] != "GET"], out)
+code, out = run(DRY_RUN="false", FIELDS_JSON=json.dumps({"unavailableIn": ["CHN", "ZZZ"]}))
+check("a wrong id after a right one still changes nothing", code == 1 and "no territory ZZZ" in out
+      and not [c for c in calls if c[0] != "GET"], str([c[:2] for c in calls if c[0] != "GET"]))
 STATE["ready"] = False
 STATE["avail"] = 404
 code, out = run(DRY_RUN="false", FIELDS_JSON=json.dumps({"unavailableIn": ["CHN"]}))
 check("with no availability yet it says to set one", code == 1 and "no availability yet" in out, out)
+code, out = run(DRY_RUN="true", FIELDS_JSON=json.dumps({"availability": "all", "unavailableIn": ["CHN"]}))
+check("a dry run of both together says both and writes nothing",
+      code == 0 and "would set availability: all" in out
+      and "would take off sale in: CHN (once availability is set)" in out
+      and not [c for c in calls if c[0] != "GET"], out)
+code, out = run(DRY_RUN="false", FIELDS_JSON=json.dumps({"availability": "all", "unavailableIn": ["CHN"]}))
+w = [(c[0], c[1]) for c in calls if c[0] != "GET"]
+check("a real run of both sets the availability, then takes the one territory off",
+      code == 0 and len(w) == 2 and w[0] == ("POST", asc_metadata.BASE_V2 + "/appAvailabilities")
+      and w[1][0] == "PATCH" and w[1][1].startswith("/territoryAvailabilities/")
+      and "took off sale in: CHN" in out, f"{w} {out}")
 STATE["avail"] = 403
 for bad in (["chn"], "CHN", [], ["CHINA"]):
     code, out = run(DRY_RUN="false", FIELDS_JSON=json.dumps({"unavailableIn": bad}))

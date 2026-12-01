@@ -36,8 +36,10 @@ THE SUBMISSION SETTINGS NO LISTING FIELD COVERS (FIELDS_JSON only):
 needs and says what it would set; a price or availability already set is left
 alone, and a paid price is never replaced. "unavailableIn": ["CHN"] takes the
 app off sale in the territories named (Apple's three-letter ids) and touches
-no other. CHN is why it exists: since 2026-11-16 a new app that is available
-in China mainland cannot be submitted until two China compliance declarations
+no other. CHN is why it exists: a new app that is available in China mainland
+cannot be submitted (measured 2026-11-30; the start date reported for the
+rule, 2026-11-16, is from a developer's reading of Apple's release notes and
+the trade press, not Apple's China page) until two China compliance declarations
 are answered on App Store Connect's App Compliance page — nothing in the API
 answers them (the submit is refused 409 ...compliance.form...
 NEW_APP_SUBMISSION_BLOCK), and an app that draws with AI would need a Chinese
@@ -412,10 +414,13 @@ def setup(app, ver, info, fields, dry):
                 if not url:
                     break
             by = {_territory_of(r): r for r in rows}
+            # Every territory is looked up before any is switched off, so a
+            # wrong id in the list stops the run with nothing changed.
+            missing = [t for t in want if t not in by]
+            if missing:
+                die(f"unavailableIn: the app's availability has no territory {', '.join(missing)}")
             for t in want:
-                row = by.get(t)
-                if not row:
-                    die(f"unavailableIn: the app's availability has no territory {t}")
+                row = by[t]
                 if (row.get("attributes") or {}).get("available") is False:
                     print(f"  {t}: already off sale, left alone")
                     continue
