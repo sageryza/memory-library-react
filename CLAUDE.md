@@ -69,8 +69,11 @@ question shows there first, and `AGE_BOOL` / `AGE_LEVEL` in the script need it
 added before a complete rating can be written.
 **A NEW app that is on sale in China mainland cannot be submitted until two
 China compliance declarations are answered** (Security Assessment, and
-AI-Generated or Synthetic Content; Apple's App Compliance page, since
-2026-11-16). The submit answers 409 with
+AI-Generated or Synthetic Content; Apple's App Compliance page — the start
+date reported for it, 2026-11-16, is a developer's reading of Apple's release
+notes and the trade press, and is not on Apple's China page, which says only
+that an app missing them "won't be available on the App Store in China
+mainland"). The refusal itself is measured: the submit answers 409 with
 `STATE_ERROR.PPM.compliance.form.SECURITYASF395E` / `AIGENERATEFD1DE`
 `...PENDING_COLLECT.NEW_APP_SUBMISSION_BLOCK`. Nothing in the API answers
 them, and an app that draws or writes with AI needs a Chinese model filing to
