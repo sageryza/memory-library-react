@@ -440,7 +440,7 @@ ANSWERS = {**{k: False for k in asc_metadata.AGE_BOOL},
 SETTINGS = {"contentRightsDeclaration": "DOES_NOT_USE_THIRD_PARTY_CONTENT",
             "copyright": "2026 Sage Ryza", "primaryCategory": "LIFESTYLE",
             "ageRating": ANSWERS, "price": "free", "availability": "all"}
-check("the questions are Apple's 24", len(ANSWERS) == 24
+check("the questions are Apple's 26", len(ANSWERS) == 26
       and not (asc_metadata.AGE_BOOL | asc_metadata.AGE_LEVEL) & asc_metadata.AGE_NOT_ANSWERS)
 STATE["avail"] = 404
 code, out = run(DRY_RUN="true", FIELDS_JSON=json.dumps(SETTINGS))
@@ -449,7 +449,7 @@ check("a dry run writes nothing", not [c for c in calls if c[0] != "GET"],
       str([c[:2] for c in calls if c[0] != "GET"]))
 for line in ("would set content rights: DOES_NOT_USE_THIRD_PARTY_CONTENT",
              "would set copyright: 2026 Sage Ryza", "would set primary category: LIFESTYLE",
-             "would set age rating: 24 answers; all 24 questions answered",
+             "would set age rating: 26 answers; all 26 questions answered",
              "would set price: free (price point PP-free, base territory USA)",
              "would set availability: all 2 territories"):
     check(f"says '{line}'", line in out, out)
@@ -525,7 +525,7 @@ for bad, why in (({"contentRightsDeclaration": "MAYBE"}, "contentRightsDeclarati
                  ({"primaryCategory": "lifestyle"}, "Apple's category id"),
                  ({"ageRating": {"gambling": "no"}}, "takes true or false"),
                  ({"ageRating": {"contests": "SOME"}}, "takes one of"),
-                 ({"ageRating": {"kidsAgeBand": None}}, "not one of Apple's 24"),
+                 ({"ageRating": {"kidsAgeBand": None}}, "not one of Apple's 26"),
                  ({"price": "1.99"}, "takes only \"free\""),
                  ({"availability": "USA"}, "takes only \"all\"")):
     code, out = run(DRY_RUN="false", FIELDS_JSON=json.dumps(bad))

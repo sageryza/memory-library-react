@@ -31,7 +31,7 @@ the app has (these apps are en-US only; if that ever changes, pass LOCALE).
 
 THE SUBMISSION SETTINGS NO LISTING FIELD COVERS (FIELDS_JSON only):
 "contentRightsDeclaration", "copyright", "primaryCategory" (e.g. LIFESTYLE),
-"ageRating" (an object of Apple's 24 questions — AGE_BOOL / AGE_LEVEL),
+"ageRating" (an object of Apple's 26 questions — AGE_BOOL / AGE_LEVEL),
 "price": "free" and "availability": "all". A dry run makes the reads a write
 needs and says what it would set; a price or availability already set is left
 alone, and a paid price is never replaced.
@@ -128,12 +128,17 @@ SET_TYPES = {(1260, 2736): "APP_IPHONE_67", (1290, 2796): "APP_IPHONE_67",
 SETUP_FIELDS = ("contentRightsDeclaration", "copyright", "primaryCategory",
                 "ageRating", "price", "availability")
 CONTENT_RIGHTS = {"DOES_NOT_USE_THIRD_PARTY_CONTENT", "USES_THIRD_PARTY_CONTENT"}
-# Apple's 24 age-rating questions, by the kind of answer each takes (Apple's
-# OpenAPI spec, AgeRatingDeclarationUpdateRequest). The other six attributes
-# are overrides and optional fields — AGE_NOT_ANSWERS below.
-AGE_BOOL = {"advertising", "ageAssurance", "gambling", "healthOrWellnessTopics",
-            "lootBox", "messagingAndChat", "parentalControls", "socialMedia",
-            "socialMediaAgeRestricted", "unrestrictedWebAccess", "userGeneratedContent"}
+# Apple's 26 age-rating questions, by the kind of answer each takes (Apple's
+# reference, AgeRatingDeclarationUpdateRequest, read 2026-11-30). There were
+# 24 until Apple added datingAndRelationships and sharedLocation, both yes/no,
+# some time after 2026-10-30 — the dry run's "N of M questions answered" line
+# counts whatever Apple's declaration holds, so a new one shows there first.
+# The other six attributes are overrides and optional fields — AGE_NOT_ANSWERS
+# below.
+AGE_BOOL = {"advertising", "ageAssurance", "datingAndRelationships", "gambling",
+            "healthOrWellnessTopics", "lootBox", "messagingAndChat", "parentalControls",
+            "sharedLocation", "socialMedia", "socialMediaAgeRestricted",
+            "unrestrictedWebAccess", "userGeneratedContent"}
 AGE_LEVEL = {"alcoholTobaccoOrDrugUseOrReferences", "contests", "gamblingSimulated",
              "gunsOrOtherWeapons", "horrorOrFearThemes", "matureOrSuggestiveThemes",
              "medicalOrTreatmentInformation", "profanityOrCrudeHumor",
@@ -235,7 +240,7 @@ def check_setup(name, val):
                 if v not in LEVELS:
                     die(f"ageRating.{k} takes one of {', '.join(sorted(LEVELS))}")
             else:
-                die(f"ageRating.{k} is not one of Apple's 24 questions")
+                die(f"ageRating.{k} is not one of Apple's {len(AGE_BOOL | AGE_LEVEL)} questions")
     elif name == "price":
         if val != "free":
             die("price takes only \"free\" — set a paid price in App Store Connect")
@@ -303,7 +308,7 @@ def setup(app, ver, info, fields, dry):
         left = sorted((AGE_BOOL | AGE_LEVEL) - set(answers) - had)
         print(f"  {verb} age rating: {len(answers)} answers"
               + (f"; still unanswered: {', '.join(left)}" if left
-                 else "; all 24 questions answered"))
+                 else f"; all {len(AGE_BOOL | AGE_LEVEL)} questions answered"))
 
     if "price" in fields:   # "free" — check_setup takes nothing else
         d = get(f"/apps/{app['id']}/appPriceSchedule", "price")
