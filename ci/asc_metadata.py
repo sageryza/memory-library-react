@@ -34,7 +34,14 @@ THE SUBMISSION SETTINGS NO LISTING FIELD COVERS (FIELDS_JSON only):
 "ageRating" (an object of Apple's 26 questions — AGE_BOOL / AGE_LEVEL),
 "price": "free" and "availability": "all". A dry run makes the reads a write
 needs and says what it would set; a price or availability already set is left
-alone, and a paid price is never replaced.
+alone, and a paid price is never replaced. "unavailableIn": ["CHN"] takes the
+app off sale in the territories named (Apple's three-letter ids) and touches
+no other. CHN is why it exists: since 2026-11-16 a new app that is available
+in China mainland cannot be submitted until two China compliance declarations
+are answered on App Store Connect's App Compliance page — nothing in the API
+answers them (the submit is refused 409 ...compliance.form...
+NEW_APP_SUBMISSION_BLOCK), and an app that draws with AI would need a Chinese
+model filing to answer them truthfully.
 
 SCREENSHOTS (FIELDS_JSON only): "screenshots" is a list of https urls of PNG
 or JPEG files, in the order the App Store should show them; they are grouped
@@ -126,7 +133,7 @@ SET_TYPES = {(1260, 2736): "APP_IPHONE_67", (1290, 2796): "APP_IPHONE_67",
 # lives on its own resource, see setup(). Price takes only "free" and
 # availability only "all": the two answers a first release here needs.
 SETUP_FIELDS = ("contentRightsDeclaration", "copyright", "primaryCategory",
-                "ageRating", "price", "availability")
+                "ageRating", "price", "availability", "unavailableIn")
 CONTENT_RIGHTS = {"DOES_NOT_USE_THIRD_PARTY_CONTENT", "USES_THIRD_PARTY_CONTENT"}
 # Apple's 26 age-rating questions, by the kind of answer each takes (Apple's
 # reference, AgeRatingDeclarationUpdateRequest, read 2026-11-30). There were
@@ -247,6 +254,10 @@ def check_setup(name, val):
     elif name == "availability":
         if val != "all":
             die("availability takes only \"all\" — pick territories in App Store Connect")
+    elif name == "unavailableIn":
+        if (not isinstance(val, list) or not val or not all(
+                isinstance(t, str) and len(t) == 3 and t.isalpha() and t.isupper() for t in val)):
+            die("unavailableIn must be a list of Apple's territory ids, e.g. [\"CHN\"]")
 
 
 def setup(app, ver, info, fields, dry):
@@ -381,6 +392,52 @@ def setup(app, ver, info, fields, dry):
                                   "data": {"type": "territories", "id": i}}}}
                              for i in ids]}, "availability")
             print(f"  {verb} availability: all {len(ids)} territories, and new ones as Apple adds them")
+
+    if "unavailableIn" in fields:
+        want = fields["unavailableIn"]
+        d = get(f"/apps/{app['id']}/appAvailabilityV2", "availability")
+        av = (d or {}).get("data")
+        if not av:
+            if dry and "availability" in fields:
+                print(f"  would take off sale in: {', '.join(want)} (once availability is set)")
+            else:
+                die("unavailableIn: the app has no availability yet — pass \"availability\": \"all\" with it")
+        else:
+            rows, url = [], BASE_V2 + (f"/appAvailabilities/{av['id']}/territoryAvailabilities"
+                                       "?limit=200&include=territory")
+            for _ in range(10):
+                page = get(url, "territory availabilities") or {}
+                rows += page.get("data") or []
+                url = (page.get("links") or {}).get("next")
+                if not url:
+                    break
+            by = {_territory_of(r): r for r in rows}
+            for t in want:
+                row = by.get(t)
+                if not row:
+                    die(f"unavailableIn: the app's availability has no territory {t}")
+                if (row.get("attributes") or {}).get("available") is False:
+                    print(f"  {t}: already off sale, left alone")
+                    continue
+                write("PATCH", f"/territoryAvailabilities/{row['id']}", {"data": {
+                    "type": "territoryAvailabilities", "id": row["id"],
+                    "attributes": {"available": False}}}, f"take off sale in {t}")
+                print(f"  {'would take' if dry else 'took'} off sale in: {t}")
+
+
+def _territory_of(row):
+    """The territory a territoryAvailability is for: its relationship when
+    Apple includes one, else read out of the id, which is base64 JSON that
+    carries it as "t" (the price point ids are built the same way)."""
+    t = (((row.get("relationships") or {}).get("territory") or {}).get("data") or {}).get("id")
+    if t:
+        return t
+    try:
+        import base64
+        raw = row.get("id") or ""
+        return json.loads(base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4))).get("t")
+    except Exception:
+        return None
 
 
 def _unset(err):
