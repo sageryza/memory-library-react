@@ -49,10 +49,35 @@ refuses. Dry run first: it measures every file and says what would change.
 The urls are printed in the public log, so host only what the App Store will
 show anyway. Apple's sizes (same page, same day): an iPhone app needs at
 least one at 1179x2556 or 1206x2622; 1320x2868 is the large-display size.
+**Measured on the first real run (Miracles 1.0, 2026-11-30):** Apple's
+reference data puts 1320x2868 in `IPHONE_DYNAMIC_ISLAND_LARGE_PROFILE` and
+1206x2622 in `IPHONE_DYNAMIC_ISLAND_MEDIUM_PROFILE`; ten files were uploaded,
+processed and placed in one run of about two minutes, and the older
+`appScreenshotSets` read then shows them too (`APP_IPHONE_67 x5`,
+`APP_IPHONE_61 x5`).
 **EVERY request answers 403 `FORBIDDEN.REQUIRED_AGREEMENTS_MISSING_OR_EXPIRED`
 when a new agreement is waiting for the Account Holder** (2026-10-05, and
 again from some day after 2026-11-10): nothing here can accept it, it is hers,
-in App Store Connect's Business page or the banner on its home page.
+in App Store Connect's Business page or the banner on its home page. Her
+Gmail gets "Agreement signed: Apple Developer Program License Agreement" the
+moment she does; the API went on refusing for about five minutes after that
+(signed 4:19 pm, first accepted request 4:25 pm, 2026-11-30).
+**The age rating is 26 questions since November 2026** (`datingAndRelationships`
+and `sharedLocation`, both yes/no, joined the 24): a dry run's "N of M
+questions answered" counts whatever Apple's declaration holds, so a new
+question shows there first, and `AGE_BOOL` / `AGE_LEVEL` in the script need it
+added before a complete rating can be written.
+**A NEW app that is on sale in China mainland cannot be submitted until two
+China compliance declarations are answered** (Security Assessment, and
+AI-Generated or Synthetic Content; Apple's App Compliance page, since
+2026-11-16). The submit answers 409 with
+`STATE_ERROR.PPM.compliance.form.SECURITYASF395E` / `AIGENERATEFD1DE`
+`...PENDING_COLLECT.NEW_APP_SUBMISSION_BLOCK`. Nothing in the API answers
+them, and an app that draws or writes with AI needs a Chinese model filing to
+answer truthfully (Apple: "View China mainland compliance information").
+`fields_json` `{"unavailableIn": ["CHN"]}` takes the app off sale there and
+touches no other territory; the same submit then goes through (measured on
+Miracles 1.0, 174 of 175 territories). Existing apps have until 2027-01-31.
 
 ## Design rules (forever)
 - **No pills.** Never use fully-rounded / pill-shaped buttons or chips. Buttons

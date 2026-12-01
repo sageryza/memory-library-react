@@ -203,6 +203,15 @@ def fake_api(method, path, tok, body=None):
             return 404, {"errors": [{"code": "NOT_FOUND"}]}
         return 403, {"errors": [{"code": "FORBIDDEN.REQUIRED_AGREEMENTS_MISSING_OR_EXPIRED"}]}
     if path == asc_metadata.BASE_V2 + ("/appAvailabilities/AV1/territoryAvailabilities"
+                                       "?limit=200&include=territory"):
+        import base64
+        tid = lambda c: base64.urlsafe_b64encode(json.dumps({"s": "APP1", "t": c}).encode()).decode().rstrip("=")
+        return 200, {"data": [
+            {"id": tid("USA"), "attributes": {"available": True},
+             "relationships": {"territory": {"data": {"type": "territories", "id": "USA"}}}},
+            {"id": tid("CHN"), "attributes": {"available": True}},      # no relationship: read off the id
+            {"id": tid("GBR"), "attributes": {"available": False}}]}
+    if path == asc_metadata.BASE_V2 + ("/appAvailabilities/AV1/territoryAvailabilities"
                                        "?limit=200&fields[territoryAvailabilities]=available"):
         return 200, {"data": [{"id": "t1", "attributes": {"available": True}},
                               {"id": "t2", "attributes": {"available": True}},
@@ -440,7 +449,7 @@ ANSWERS = {**{k: False for k in asc_metadata.AGE_BOOL},
 SETTINGS = {"contentRightsDeclaration": "DOES_NOT_USE_THIRD_PARTY_CONTENT",
             "copyright": "2026 Sage Ryza", "primaryCategory": "LIFESTYLE",
             "ageRating": ANSWERS, "price": "free", "availability": "all"}
-check("the questions are Apple's 24", len(ANSWERS) == 24
+check("the questions are Apple's 26", len(ANSWERS) == 26
       and not (asc_metadata.AGE_BOOL | asc_metadata.AGE_LEVEL) & asc_metadata.AGE_NOT_ANSWERS)
 STATE["avail"] = 404
 code, out = run(DRY_RUN="true", FIELDS_JSON=json.dumps(SETTINGS))
@@ -449,7 +458,7 @@ check("a dry run writes nothing", not [c for c in calls if c[0] != "GET"],
       str([c[:2] for c in calls if c[0] != "GET"]))
 for line in ("would set content rights: DOES_NOT_USE_THIRD_PARTY_CONTENT",
              "would set copyright: 2026 Sage Ryza", "would set primary category: LIFESTYLE",
-             "would set age rating: 24 answers; all 24 questions answered",
+             "would set age rating: 26 answers; all 26 questions answered",
              "would set price: free (price point PP-free, base territory USA)",
              "would set availability: all 2 territories"):
     check(f"says '{line}'", line in out, out)
@@ -525,11 +534,36 @@ for bad, why in (({"contentRightsDeclaration": "MAYBE"}, "contentRightsDeclarati
                  ({"primaryCategory": "lifestyle"}, "Apple's category id"),
                  ({"ageRating": {"gambling": "no"}}, "takes true or false"),
                  ({"ageRating": {"contests": "SOME"}}, "takes one of"),
-                 ({"ageRating": {"kidsAgeBand": None}}, "not one of Apple's 24"),
+                 ({"ageRating": {"kidsAgeBand": None}}, "not one of Apple's 26"),
                  ({"price": "1.99"}, "takes only \"free\""),
                  ({"availability": "USA"}, "takes only \"all\"")):
     code, out = run(DRY_RUN="false", FIELDS_JSON=json.dumps(bad))
     check(f"refused before the API: {why}", code == 1 and why in out and not calls, out)
+
+print("13. taking the app off sale in one territory (China mainland's compliance block)")
+STATE["ready"] = True
+code, out = run(DRY_RUN="true", FIELDS_JSON=json.dumps({"unavailableIn": ["CHN"]}))
+check("a dry run says it and writes nothing", code == 0 and "would take off sale in: CHN" in out
+      and not [c for c in calls if c[0] != "GET"], out)
+code, out = run(DRY_RUN="false", FIELDS_JSON=json.dumps({"unavailableIn": ["CHN", "GBR"]}))
+pw = [c for c in calls if c[0] == "PATCH"]
+check("only the territory named is switched off, by its own availability record",
+      code == 0 and len(pw) == 1 and pw[0][1].startswith("/territoryAvailabilities/")
+      and asc_metadata._territory_of({"id": pw[0][1].rsplit("/", 1)[1]}) == "CHN"
+      and pw[0][2]["data"]["attributes"] == {"available": False}
+      and pw[0][2]["data"]["type"] == "territoryAvailabilities", str(pw))
+check("one already off sale is left alone", "GBR: already off sale" in out, out)
+code, out = run(DRY_RUN="false", FIELDS_JSON=json.dumps({"unavailableIn": ["ZZZ"]}))
+check("a territory the app does not have stops the run", code == 1 and "no territory ZZZ" in out
+      and not [c for c in calls if c[0] != "GET"], out)
+STATE["ready"] = False
+STATE["avail"] = 404
+code, out = run(DRY_RUN="false", FIELDS_JSON=json.dumps({"unavailableIn": ["CHN"]}))
+check("with no availability yet it says to set one", code == 1 and "no availability yet" in out, out)
+STATE["avail"] = 403
+for bad in (["chn"], "CHN", [], ["CHINA"]):
+    code, out = run(DRY_RUN="false", FIELDS_JSON=json.dumps({"unavailableIn": bad}))
+    check(f"refused before the API: unavailableIn {bad!r}", code == 1 and "territory ids" in out and not calls, out)
 
 print("screenshots: the asset library")
 L = [f"https://files.example/large-{i}.png" for i in (1, 2, 3)]

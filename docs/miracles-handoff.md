@@ -146,6 +146,45 @@ Bundle id `com.sageryza.miracles`. Firebase project `membry-df528`.
 
 ---
 
+## App Store submission (version 1.0)
+
+**Submitted for review 2026-11-30, 4:32 pm Pacific — build 41, state
+`WAITING_FOR_REVIEW`.** Sophie: "ok can u just do everything as best u can and
+submit asap". Everything went in through `asc-metadata.yml` and
+`asc-submit.yml` (see CLAUDE.md, *App Store Connect*):
+
+- **Listing:** subtitle "Small good moments, drawn"; the description, the
+  keywords and the note to the reviewer are on the version (a dry run of
+  `asc-metadata.yml` prints them). Support page
+  `incaseofamnesia.com/miracles-support.html`, privacy policy
+  `incaseofamnesia.com/privacy.html`.
+- **Settings:** Lifestyle, free, every age-rating answer no/none (26
+  questions), no third-party content, copyright "2026 Sage Ryza".
+- **On sale in 174 of 175 territories — not China mainland.** Apple blocks a
+  new app there until two China compliance declarations are answered, and an
+  app that draws with AI cannot answer them truthfully without a Chinese model
+  filing. Hers to change later, on App Store Connect's App Compliance page.
+- **Screenshots:** five per size (1320x2868 and 1206x2622): two pages, the
+  cover, two more pages. The pages are 16 of the 34 moments rewritten to fit
+  the three lines, each with a helpy drawing (the "Miracles — new moments v1"
+  page), chosen with no names, brands or tarot in them. Made by
+  `ios-miracles-uitest.yml` with `store_shots` pointing at a four-page book in
+  the page format; the book and the ten PNGs are in the imageforge Dump album
+  "Miracles store shots".
+- **App Privacy** is not in Apple's API. Sophie filled it in on 2026-10-29
+  (User ID and Other User Content: App Functionality, linked; Other Diagnostic
+  Data: Analytics, not linked; no tracking). The submit was accepted with it
+  as it stands.
+- **Not measured before submitting:** one real drawing through the live
+  function that day. If the reviewer cannot draw, check the Anthropic and
+  Replicate balances behind `config/*` first.
+- **If Apple rejects it,** the reason is only on App Store Connect (the API
+  does not return it): ask her for a screenshot of the message. A rejected
+  version is editable again, so a rework is `asc-metadata.yml`, then
+  `asc-submit.yml` with `resubmit: true`.
+
+---
+
 ## Test it
 
 - Web: https://incaseofamnesia.com/miracles
