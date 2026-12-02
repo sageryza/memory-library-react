@@ -148,8 +148,23 @@ Bundle id `com.sageryza.miracles`. Firebase project `membry-df528`.
 
 ## App Store submission (version 1.0)
 
-**Submitted for review 2026-11-30, 4:32 pm Pacific — build 41, state
-`WAITING_FOR_REVIEW`.** Sophie: "ok can u just do everything as best u can and
+**APPROVED AND ON THE APP STORE 2026-12-01.** Apple's "Review of your
+submission is complete" email came at 11:59 am Pacific, about 19 and a half
+hours after the submit, and the public store had version 1.0 from 12:07 pm:
+the version released itself, nothing was pressed. App Store Connect reads
+version `READY_FOR_DISTRIBUTION`, review submission `COMPLETE`. Store page:
+`apps.apple.com/us/app/little-book-of-miracles/id6784522586`.
+
+- **Reading where it stands now:** `asc-status.yml` with the bundle prints the
+  version's state. A dry run of `asc-metadata.yml` stops with "no editable
+  version" once the version is live: that is the script saying there is nothing
+  to edit, not a failure. `itunes.apple.com/lookup?id=6784522586` (public, no
+  key, reachable from a session container) shows what the store shows.
+- **The next change to the listing or the app is a new version** (1.0.1, 1.1):
+  `asc-submit.yml` creates it, and an update needs What's New.
+
+**Submitted for review 2026-11-30, 4:33 pm Pacific (Apple's stamp) — build
+41.** Sophie: "ok can u just do everything as best u can and
 submit asap". Everything went in through `asc-metadata.yml` and
 `asc-submit.yml` (see CLAUDE.md, *App Store Connect*):
 
@@ -175,10 +190,10 @@ submit asap". Everything went in through `asc-metadata.yml` and
   (User ID and Other User Content: App Functionality, linked; Other Diagnostic
   Data: Analytics, not linked; no tracking). The submit was accepted with it
   as it stands.
-- **Not measured before submitting:** one real drawing through the live
-  function that day. If the reviewer cannot draw, check the Anthropic and
-  Replicate balances behind `config/*` first.
-- **If Apple rejects it,** the reason is only on App Store Connect (the API
+- **Still not measured by us:** one real drawing through the live function.
+  If someone cannot draw, check the Anthropic and Replicate balances behind
+  `config/*` first.
+- **If Apple rejects a later version,** the reason is only on App Store Connect (the API
   does not return it): ask her for a screenshot of the message. A rejected
   version is editable again, so a rework is `asc-metadata.yml`, then
   `asc-submit.yml` with `resubmit: true`.
