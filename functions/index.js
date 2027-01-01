@@ -32,9 +32,10 @@ const db = getFirestore();
 const { isOwn } = require('./own-apps');
 function requireOwn(request, name) {
   if (!request.auth?.uid) throw new HttpsError('unauthenticated', 'Sign in first.');
-  if (isOwn(request.auth)) return;
   const t = request.auth.token || {};
-  console.warn(`${name}: refused ${request.auth.uid} (${t.firebase?.sign_in_provider}, signed in ${t.auth_time})`);
+  const who = `${request.auth.uid} (${t.firebase?.sign_in_provider}, signed in ${t.auth_time})`;
+  if (isOwn(request.auth)) { console.log(`${name}: let in ${who}`); return; }
+  console.warn(`${name}: refused ${who}`);
   throw new HttpsError('permission-denied', 'This phone isn’t let in yet. Ask a chat to add it.');
 }
 
@@ -420,8 +421,8 @@ async function generateReplicateImage(token, prompt, modelSlug = REPLICATE_MODEL
 exports.illustrateDream = onCall(
   { region: 'us-central1', timeoutSeconds: 120, memory: '512MiB' },
   async (request) => {
-    const uid = request.auth?.uid;
-    if (!uid) throw new HttpsError('unauthenticated', 'Sign in to illustrate a dream.');
+    requireOwn(request, 'illustrateDream');
+    const uid = request.auth.uid;
 
     const groupId = String(request.data?.groupId || '');
     const entryId = String(request.data?.entryId || '');
@@ -429,8 +430,8 @@ exports.illustrateDream = onCall(
       throw new HttpsError('invalid-argument', 'groupId and entryId are required.');
     }
 
-    // Membership check — only members of the group may illustrate its dreams,
-    // so a stranger can't burn Replicate credits on someone else's journal.
+    // Membership check — only members of the group may illustrate its dreams.
+    // It is not what keeps strangers out: anybody can make a group of their own.
     const groupSnap = await db.doc(`groups/${groupId}`).get();
     const memberIds = groupSnap.exists ? (groupSnap.data().memberIds || []) : [];
     if (!memberIds.includes(uid)) {

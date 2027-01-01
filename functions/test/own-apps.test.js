@@ -36,11 +36,13 @@ const at = src.indexOf('function requireOwn(request, name) {');
 const requireOwnSrc = src.slice(at, src.indexOf('\n}\n', at) + 2);
 class HttpsError extends Error { constructor(code, msg) { super(msg); this.code = code; } }
 const logged = [];
-const ctx = vm.createContext({ HttpsError, isOwn, console: { warn: (m) => logged.push(m) } });
+const letIn = [];
+const ctx = vm.createContext({ HttpsError, isOwn, console: { warn: (m) => logged.push(m), log: (m) => letIn.push(m) } });
 vm.runInContext(requireOwnSrc + '\nthis.requireOwn = requireOwn;', ctx);
 
-test('requireOwn: refused is refused, and the log says which guest', () => {
+test('requireOwn: refused is refused, and the log says which guest either way', () => {
   assert.doesNotThrow(() => ctx.requireOwn({ auth: guest(1784000000) }, 'x'));
+  assert.match(letIn[0], /^x: let in g \(anonymous, signed in 1784000000\)$/);
   assert.throws(() => ctx.requireOwn({}, 'x'), (e) => e.code === 'unauthenticated');
   assert.strictEqual(logged.length, 0);
   assert.throws(() => ctx.requireOwn({ auth: { ...guest(OWN_BEFORE + 5), uid: 'newphone' } }, 'adsSetStatus'), (e) => e.code === 'permission-denied');
@@ -48,7 +50,20 @@ test('requireOwn: refused is refused, and the log says which guest', () => {
 });
 
 // Posting, the ads, the drawing tools and the voice-memo archive.
-const OWN_ONLY = ['forgeTestImage', 'generateTestImage', 'generateReferenceImage', 'adsSummary', 'adsCreateCampaign', 'adsSetStatus', 'searchArchive', 'memoPrefs'];
+const OWN_ONLY = ['forgeTestImage', 'generateTestImage', 'generateReferenceImage', 'illustrateDream', 'adsSummary', 'adsCreateCampaign', 'adsSetStatus', 'searchArchive', 'memoPrefs'];
+// The public apps and the shared boards: anybody signed in may call these.
+const FOR_EVERYBODY = ['aiAssist', 'tellStory', 'sagediagram', 'illustrateMiracle', 'deleteMiracleData', 'publishMemory', 'semanticSearch', 'scorePlay', 'backfillMemoryVectors', 'mergeAppleSignIn'];
+// Opened by a browser, with no sign-in of ours.
+const WEB_PAGES = ['adsAuthStart', 'adsAuthCallback', 'sharePreview'];
+test('a new function says here who it is for', () => {
+  const dir = path.join(__dirname, '..'), made = { onCall: [], onRequest: [] };
+  for (const f of fs.readdirSync(dir).filter((n) => n.endsWith('.js'))) {
+    for (const m of fs.readFileSync(path.join(dir, f), 'utf8').matchAll(/^(?:module\.)?exports\.(\w+)\s*=\s*(onCall|onRequest)\(/gm)) made[m[2]].push(m[1]);
+  }
+  assert.deepStrictEqual(made.onCall.sort(), [...OWN_ONLY, ...FOR_EVERYBODY].sort());
+  assert.deepStrictEqual(made.onRequest.sort(), WEB_PAGES.sort());
+});
+
 test('every function meant for her apps asks first', () => {
   for (const name of OWN_ONLY) {
     const i = src.indexOf(`exports.${name} = onCall(`);
