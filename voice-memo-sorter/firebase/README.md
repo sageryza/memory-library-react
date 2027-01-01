@@ -37,5 +37,5 @@ out of this public repo on purpose:
 - The service-account JSON is a **live admin key** — never commit it (blocked in
   `.gitignore`). The key used during setup was pasted into a chat once, so it
   should be **rotated** (Firebase console → Project settings → Service accounts).
-- `memo-audio/` is world-readable to any signed-in app user (matches the existing
-  `journal-scans/` posture); writes are server-only.
+- `memo-audio/` answers only Sophie's own apps (repo `CLAUDE.md`, *Sophie's own
+  apps only*); writes are server-only.
