@@ -57,12 +57,16 @@ enum AIService {
            defaults.double(forKey: kExpiry) > Date().timeIntervalSince1970 + 120 {
             return t
         }
-        if let refresh = defaults.string(forKey: kRefresh),
-           let t = try? await refreshIdToken(refresh) {
-            return t
+        // Keep the sign-in this phone already has through a dropped connection:
+        // the drawing service knows a phone by it (functions/own-apps.js), and
+        // a new one would be refused. Only Google saying it is gone starts over.
+        if let refresh = defaults.string(forKey: kRefresh) {
+            do { return try await refreshIdToken(refresh) } catch is SignInGone {}
         }
         return try await signUpAnonymously()
     }
+
+    private struct SignInGone: Error {}
 
     private static func signUpAnonymously() async throws -> String {
         let url = URL(string: "https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=\(apiKey)")!
@@ -86,10 +90,13 @@ enum AIService {
         req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         req.httpBody = "grant_type=refresh_token&refresh_token=\(refresh)".data(using: .utf8)
         let (data, resp) = try await URLSession.shared.data(for: req)
+        let answer = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         guard (resp as? HTTPURLResponse)?.statusCode == 200,
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let t = json["id_token"] as? String else {
-            throw ServiceError(message: "Sign-in expired.")
+              let json = answer, let t = json["id_token"] as? String else {
+            let why = (answer?["error"] as? [String: Any])?["message"] as? String ?? ""
+            let gone = ["TOKEN_EXPIRED", "USER_NOT_FOUND", "USER_DISABLED", "INVALID_REFRESH_TOKEN"]
+            if gone.contains(where: { why.hasPrefix($0) }) { throw SignInGone() }
+            throw ServiceError(message: "Couldn't sign in to the drawing service.")
         }
         store(idToken: t, refresh: json["refresh_token"] as? String, expiresIn: json["expires_in"])
         return t
