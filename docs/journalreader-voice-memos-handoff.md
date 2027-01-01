@@ -22,9 +22,10 @@ standing in for the page. Assume you know nothing; here's everything.
   - `memo-audio/<id>.m4a` — ~1,000 recordings.
   - `memo-audio/manifest.json` — `{ version, count, memos: [ {id, file, date
     "yyyy-MM-dd", cat, title, desc, keywords, dur (sec), transcript} ] }`.
-  - Storage rule already deployed: `memo-audio/**` is **read**-allowed for any
-    signed-in user (JournalReader's anonymous sign-in already qualifies — no
-    login needed). Writes are server-only.
+  - Storage rule: `memo-audio/**` is **read**-allowed for Sophie's own apps
+    only (since 2027-01-01; CLAUDE.md, *Sophie's own apps only*). JournalReader
+    on her phone qualifies with the sign-in it already had. Writes are
+    server-only.
 - **`ios-journal/JournalReader/VoiceEntriesStore.swift`** (on PR #152) — already
   loads the manifest via FirebaseStorage, filters to **dreams + journals from
   2024-on**, sorts by date, and streams audio (`audioURL(for:)` → AVPlayer). It
@@ -93,7 +94,8 @@ instead of navigating raw PDF page indices:
 - Recording **in place of the page**, on its date. Voice-only days show on their own.
 - Dreams tint **lilac**, journals **tan** (already in `VoiceRow`).
 - 2024+ only; read-aloud duplicates excluded; pre-2024 + long recordings parked.
-- No login needed (anonymous auth reads `memo-audio/`).
+- No login needed on her phone (the guest sign-in it already had reads `memo-audio/`;
+  a guest made since 2027 does not).
 
 ## Coordination / gotchas
 

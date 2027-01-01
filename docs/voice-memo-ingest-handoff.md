@@ -46,8 +46,9 @@ had. Options A and B below are kept for reference but are **not** the plan.
   a hit directly): `{ source:'memo', id, file, dur, date, title, cat, snippet,
   text, vector[512] }`. Journal items: `{ source:'journal', id:'p<page>-<i>',
   date, type, snippet, text, vector[512] }`.
-- Storage rule: `memo-audio/**` is **read**-allowed for any signed-in user
-  (anonymous auth qualifies); writes are server-only. See `storage.rules`.
+- Storage rule: `memo-audio/**` is **read**-allowed for Sophie's own apps only
+  (since 2027-01-01; CLAUDE.md, *Sophie's own apps only*); writes are
+  server-only. See `storage.rules`.
 
 ### The backend (deployed) — `functions/index.js`
 - **`searchArchive`** (onCall) — embeds the query, ranks `archive.json` by cosine
