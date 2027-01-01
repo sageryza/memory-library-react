@@ -28,6 +28,16 @@ const sharp = require('sharp');
 initializeApp();
 const db = getFirestore();
 
+// Sophie's own apps only — who counts is functions/own-apps.js.
+const { isOwn } = require('./own-apps');
+function requireOwn(request, name) {
+  if (!request.auth?.uid) throw new HttpsError('unauthenticated', 'Sign in first.');
+  if (isOwn(request.auth)) return;
+  const t = request.auth.token || {};
+  console.warn(`${name}: refused ${request.auth.uid} (${t.firebase?.sign_in_provider}, signed in ${t.auth_time})`);
+  throw new HttpsError('permission-denied', 'This phone isn’t let in yet. Ask a chat to add it.');
+}
+
 // Turn-alert links (SMS/email/push) point at the public custom domain so they
 // match what players actually use — and the Twilio toll-free sample message.
 const APP_URL = 'https://incaseofamnesia.com';
@@ -476,7 +486,7 @@ const TEST_STYLES = {
 exports.generateTestImage = onCall(
   { region: 'us-central1', timeoutSeconds: 120, memory: '512MiB' },
   async (request) => {
-    if (!request.auth?.uid) throw new HttpsError('unauthenticated', 'Sign in first.');
+    requireOwn(request, 'generateTestImage');
     const raw = String(request.data?.prompt || '').trim();
     if (!raw) throw new HttpsError('invalid-argument', 'Enter a prompt.');
 
@@ -1352,7 +1362,7 @@ exports.forgeTestImage = onCall(
   // 1GiB + 180s headroom for the Reel path (ffmpeg encode in /tmp + IG video processing).
   { region: 'us-central1', timeoutSeconds: 180, memory: '1GiB' },
   async (request) => {
-    if (!request.auth?.uid) throw new HttpsError('unauthenticated', 'Sign in first.');
+    requireOwn(request, 'forgeTestImage');
     const uid = request.auth.uid;
     const styleKey = String(request.data?.style || 'gosh');
     // Sticker Page rides on this (publicly-invokable) function. "redo-sticker"
@@ -1758,7 +1768,7 @@ async function drawClosetItem(imageBase64, mimeType, category) {
 exports.generateReferenceImage = onCall(
   { region: 'us-central1', timeoutSeconds: 120, memory: '1GiB' },
   async (request) => {
-    if (!request.auth?.uid) throw new HttpsError('unauthenticated', 'Sign in first.');
+    requireOwn(request, 'generateReferenceImage');
     const prompt = String(request.data?.prompt || '').trim();
     const imageBase64 = String(request.data?.imageBase64 || '');
     const mimeType = String(request.data?.mimeType || 'image/png');
@@ -3044,8 +3054,8 @@ async function discoverAdAccount(token) {
 }
 
 exports.adsSummary = onCall({ region: 'us-central1' }, async (request) => {
-  const uid = request.auth?.uid;
-  if (!uid) throw new HttpsError('unauthenticated', 'Sign in first.');
+  requireOwn(request, 'adsSummary');
+  const uid = request.auth.uid;
   const conn = await loadAdsConnection(uid);
   if (!conn?.accessToken) return { connected: false };
   return {
@@ -3061,8 +3071,8 @@ exports.adsSummary = onCall({ region: 'us-central1' }, async (request) => {
 // adsSetStatus flips it ACTIVE. Takes the creative image (base64), primary text,
 // budget, and where it links.
 exports.adsCreateCampaign = onCall({ region: 'us-central1', memory: '512MiB', timeoutSeconds: 120 }, async (request) => {
-  const uid = request.auth?.uid;
-  if (!uid) throw new HttpsError('unauthenticated', 'Sign in first.');
+  requireOwn(request, 'adsCreateCampaign');
+  const uid = request.auth.uid;
   const cfg = (await db.doc('config/metaAds').get()).data() || {};
   const token = cfg.systemToken;
   const act = cfg.adAccountId;
@@ -3143,8 +3153,8 @@ exports.adsCreateCampaign = onCall({ region: 'us-central1', memory: '512MiB', ti
 });
 
 exports.adsSetStatus = onCall({ region: 'us-central1' }, async (request) => {
-  const uid = request.auth?.uid;
-  if (!uid) throw new HttpsError('unauthenticated', 'Sign in first.');
+  requireOwn(request, 'adsSetStatus');
+  const uid = request.auth.uid;
   const conn = await loadAdsConnection(uid);
   if (!conn?.accessToken) throw new HttpsError('failed-precondition', 'Connect your Meta account first.');
   const id = String(request.data?.id || '');
@@ -3500,7 +3510,7 @@ async function loadArchiveIndex() {
 
 // request.data: { query, source?: 'memo'|'journal'|'both', limit? }
 exports.searchArchive = onCall(async (request) => {
-  if (!(request.auth && request.auth.uid)) throw new HttpsError('unauthenticated', 'Sign in.');
+  requireOwn(request, 'searchArchive');
   const query = String((request.data && request.data.query) || '').trim();
   const source = (request.data && request.data.source) || 'both';
   const limit = Math.min(Math.max(1, Number(request.data && request.data.limit) || 30), 100);
@@ -3539,7 +3549,7 @@ exports.searchArchive = onCall(async (request) => {
 const MEMO_PREFS_DOC = 'voiceMemoPrefs/default';
 
 exports.memoPrefs = onCall(async (request) => {
-  if (!(request.auth && request.auth.uid)) throw new HttpsError('unauthenticated', 'Sign in.');
+  requireOwn(request, 'memoPrefs');
   const ref = db.doc(MEMO_PREFS_DOC);
   const mode = (request.data && request.data.mode) || 'get';
 

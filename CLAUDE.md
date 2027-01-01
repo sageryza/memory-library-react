@@ -165,6 +165,25 @@ domain** — a chat did exactly that on 2026-08-18/19, but for
 `youwereinmydreams.com`, and that work fills the feed around those dates. Read
 the API before believing a step is done.
 
+## Sophie's own apps only (2027-01-01)
+Her apps sign in as a guest, and a guest sign-in is open to everybody, so being
+signed in is no longer enough for what is only hers: the voice memos and journal
+scans (`storage.rules`), and `forgeTestImage` (Instagram posting and the drawing
+tools), `adsSummary`, `adsCreateCampaign`, `adsSetStatus`, `searchArchive`,
+`memoPrefs`, `generateTestImage` and `generateReferenceImage`. They answer her
+own verified account, or a guest sign-in first made before Dec 31, 2026
+(`functions/own-apps.js`; the same rule is in `storage.rules`, and
+`functions/test/own-apps.test.js` keeps the two equal).
+- **A new phone, or an app that lost its sign-in, is refused until it is let
+  in**: the app says "This phone isn't let in yet", and the functions' log names
+  that guest's uid. Add the uid to both places.
+- **A new function that posts, spends or reads something of hers starts with
+  `requireOwn(request, '<name>')`.** The public apps (Miracles, XI, Side Quest)
+  do not use it: their functions are for everybody, with their own limits.
+- To see from outside that the rules are live: a new guest gets 403 on both
+  folders and 200 on a listing of `rules-check/`, an empty folder whose rule
+  only answers if the sign-in date really reaches the rules.
+
 ## JournalReader — the Reels tab (2026-10-23)
 "It should be its own tab goes straight to reels": `ios-journal/JournalReader/FeedView.swift`
 is imageforge's Journal feed page (her journal as Instagram) in a web view,
